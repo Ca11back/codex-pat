@@ -1,5 +1,3 @@
-//go:build windows
-
 package pat
 
 import (
@@ -7,21 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+	"runtime"
 )
 
 const temporaryFileAttempts = 100
 
-func replaceFile0600(path string, raw []byte) error {
-	dir := filepath.Dir(path)
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = root.Close()
-	}()
-
+func replaceRootFile0600(root *os.Root, name string, raw []byte, check func() error) error {
 	temporary, temporaryName, err := createPrivateTemporaryFile(root)
 	if err != nil {
 		return err
@@ -30,6 +19,12 @@ func replaceFile0600(path string, raw []byte) error {
 		_ = root.Remove(temporaryName)
 	}()
 
+	if runtime.GOOS != "windows" {
+		if err := temporary.Chmod(0o600); err != nil {
+			_ = temporary.Close()
+			return err
+		}
+	}
 	if _, err := temporary.Write(raw); err != nil {
 		_ = temporary.Close()
 		return err
@@ -41,7 +36,12 @@ func replaceFile0600(path string, raw []byte) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	return root.Rename(temporaryName, filepath.Base(path))
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
+	return root.Rename(temporaryName, name)
 }
 
 func createPrivateTemporaryFile(root *os.Root) (*os.File, string, error) {

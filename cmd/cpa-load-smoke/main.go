@@ -289,7 +289,7 @@ func waitForRegistration(baseURL, version string, done <-chan error) error {
 			return fmt.Errorf("registration timed out; last response: %s", lastResponse)
 		case <-time.After(100 * time.Millisecond):
 		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/v0/management/plugins", nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/v8/management/plugins", nil)
 		if err != nil {
 			return fmt.Errorf("create management request: %w", err)
 		}

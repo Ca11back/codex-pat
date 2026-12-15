@@ -167,39 +167,24 @@ func TestRefreshAuthPassesThroughOrdinaryCodexStorage(t *testing.T) {
 	}
 }
 
-func TestFileNameIsCanonicalDeterministicAndDoesNotExposeAccount(t *testing.T) {
+func TestFileNameIsCanonicalDeterministicAndDoesNotExposeIdentity(t *testing.T) {
+	want := "codex-pat-93bdf0950a663f871f925a7b.json"
 	first := FileName("workspace-sensitive-name", "user-sensitive-id", " User / Name+Tag@Example.COM ", "Team / Plus")
-	second := FileName("workspace-sensitive-name", "user-sensitive-id", " User / Name+Tag@Example.COM ", "Team / Plus")
-	want := "codex-pat-93bdf0950a663f871f925a7b-user-name+tag@example.com-team-plus.json"
-	if first != second || first != want || !IsOwnedFile(first) || strings.Contains(first, "workspace") {
-		t.Fatalf("filename = %q, want %q", first, want)
+	second := FileName("workspace-sensitive-name", "user-sensitive-id", "new@example.com", "enterprise")
+	if first != want || first != second || !IsOwnedFile(first) {
+		t.Fatalf("filenames = %q and %q, want %q", first, second, want)
 	}
-	if other := FileName("workspace-other", "user-sensitive-id", "user@example.com", "team/plus"); other == first {
+	if other := FileName("workspace-other", "user-sensitive-id", "", ""); other == first {
 		t.Fatalf("different workspaces share filename %q", first)
 	}
-	if other := FileName("workspace-sensitive-name", "other-user", "user@example.com", "team/plus"); other == first {
+	if other := FileName("workspace-sensitive-name", "other-user", "", ""); other == first {
 		t.Fatalf("different users share filename %q", first)
-	}
-	base := "codex-pat-93bdf0950a663f871f925a7b"
-	if got := FileName("workspace-sensitive-name", "user-sensitive-id", "", ""); got != base+".json" {
-		t.Fatalf("empty metadata filename = %q", got)
-	}
-	if got := FileName("workspace-sensitive-name", "user-sensitive-id", "", "Plus"); got != base+"-plus.json" {
-		t.Fatalf("plan-only filename = %q", got)
-	}
-	if got := FileName("workspace-sensitive-name", "user-sensitive-id", "user@example.com", ""); got != base+"-user@example.com.json" {
-		t.Fatalf("email-only filename = %q", got)
-	}
-	bounded := FileName("workspace-sensitive-name", "user-sensitive-id", strings.Repeat("Long Email / ", 30), strings.Repeat("Plan / ", 30))
-	maxLength := len(FilePrefix) + identityHashHexLength + 1 + maxEmailFileSegmentBytes + 1 + maxPlanFileSegmentBytes + len(".json")
-	if len(bounded) > maxLength || !IsOwnedFile(bounded) {
-		t.Fatalf("bounded filename length/grammar = %d %q", len(bounded), bounded)
 	}
 }
 
 func TestIsOwnedFileUsesStrictCanonicalGrammar(t *testing.T) {
-	canonical := FileName("workspace", "user-1", "user@example.com", "business")
-	for _, name := range []string{canonical, strings.ToUpper(canonical)} {
+	canonical := FileName("workspace", "user-1", "", "")
+	for _, name := range []string{canonical, strings.ToUpper(canonical), legacyFileName("workspace", "user-1", "user@example.com-business")} {
 		if !IsOwnedFile(name) {
 			t.Errorf("IsOwnedFile(%q) = false", name)
 		}

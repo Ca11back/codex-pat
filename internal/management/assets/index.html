@@ -5,63 +5,164 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Codex PAT</title>
+  <link rel="icon" href="/v0/resource/plugins/codex-pat/assets/icons/key-round.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/v0/resource/plugins/codex-pat/assets/app.css">
 </head>
 <body>
   <main class="shell">
     <header class="topbar">
-      <div class="title-row">
-        <h1>Codex PAT</h1>
-        <span class="state state-locked" id="connection-state">Locked</span>
+      <div class="brand">
+        <div class="brand-icon"><img src="/v0/resource/plugins/codex-pat/assets/icons/key-round.svg" alt=""></div>
+        <div>
+          <h1>Codex PAT</h1>
+          <p data-text="workspace">Credentials workspace</p>
+        </div>
       </div>
-      <button class="icon-button" id="refresh-all" type="button" title="Refresh accounts" aria-label="Refresh accounts">
-        <img src="/v0/resource/plugins/codex-pat/assets/icons/refresh-cw.svg" alt="">
-      </button>
+      <div class="header-actions">
+        <span class="connection" id="connection-state" role="status">Locked</span>
+        <button type="button" id="privacy-toggle" data-text="privacy" aria-pressed="true">Privacy mode</button>
+        <select id="language" aria-label="Language">
+          <option value="en" lang="en">English</option>
+          <option value="zh" lang="zh">简体中文</option>
+        </select>
+        <button type="button" id="lock" data-text="lock" disabled>Lock</button>
+      </div>
     </header>
 
-    <form class="import-bar" id="import-form" autocomplete="off">
-      <label class="field">
-        <span>Management key</span>
-        <input id="management-key" name="management-key" type="password" autocomplete="off" required>
+    <form class="unlock" id="unlock-form" autocomplete="off">
+      <label class="field" for="management-key">
+        <span data-text="key">Management key</span>
+        <input id="management-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required>
       </label>
-      <label class="field field-token">
-        <span>Personal access token</span>
-        <input id="pat" name="pat" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required>
-      </label>
-      <button class="primary-button" id="import-button" type="submit">
-        <img src="/v0/resource/plugins/codex-pat/assets/icons/key-round.svg" alt="">
-        <span>Import PAT</span>
-      </button>
+      <button class="primary" id="unlock" type="submit" data-text="unlock">Unlock</button>
     </form>
 
-    <div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
+    <p class="notice" id="notice" role="status" hidden></p>
+    <p class="notice warning" id="partial" role="status" data-text="partial" hidden>Partial results. Refresh to try loading the missing credentials.</p>
+    <div class="workspace">
+      <section class="card accounts" aria-labelledby="accounts-heading">
+        <div class="card-heading">
+          <div>
+            <div class="heading-row">
+              <h2 id="accounts-heading" data-text="accounts">Credentials</h2>
+              <span class="count" id="account-count" hidden></span>
+            </div>
+            <p class="muted" data-text="readinessHelp">CPA readiness indicates loading. Inference is untested.</p>
+          </div>
+          <button class="icon-button" id="refresh-all" type="button" data-label="refresh" aria-label="Refresh credentials" title="Refresh credentials" disabled>
+            <img src="/v0/resource/plugins/codex-pat/assets/icons/refresh-cw.svg" alt="">
+          </button>
+        </div>
 
-    <section class="accounts" aria-labelledby="accounts-heading">
-      <div class="section-heading">
-        <h2 id="accounts-heading">Accounts</h2>
-        <span class="count" id="account-count">0</span>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Account</th>
-              <th scope="col">Plan</th>
-              <th scope="col">Validated</th>
-              <th scope="col">State</th>
-              <th class="actions-heading" scope="col">Actions</th>
-            </tr>
-          </thead>
-          <tbody id="account-rows">
-            <tr class="empty-row">
-              <td colspan="5">Account data is locked.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+        <div id="account-controls" hidden>
+          <div class="filters">
+            <label class="field" for="search">
+              <span data-text="search">Search credentials</span>
+              <input id="search" type="search" autocomplete="off" spellcheck="false" data-placeholder="searchPrivate">
+            </label>
+            <label class="field" for="state-filter">
+              <span data-text="readiness">CPA readiness</span>
+              <select id="state-filter">
+                <option value="" data-text="allStates">All states</option>
+                <option value="ready" data-text="ready">Loaded</option>
+                <option value="pending" data-text="pending">Loading</option>
+                <option value="disabled" data-text="disabled">Disabled</option>
+                <option value="unavailable" data-text="unavailable">Unavailable</option>
+              </select>
+            </label>
+            <label class="field" for="validation-filter">
+              <span data-text="validation">Validation</span>
+              <select id="validation-filter">
+                <option value="" data-text="allStates">All states</option>
+                <option value="valid" data-text="valid">Valid</option>
+                <option value="invalid" data-text="invalid">Invalid</option>
+                <option value="account_mismatch" data-text="account_mismatch">Identity mismatch</option>
+                <option value="malformed" data-text="malformed">Malformed</option>
+                <option value="unknown" data-text="unknown">Unknown</option>
+              </select>
+            </label>
+          </div>
+          <div class="selection">
+            <label class="check-label"><input type="checkbox" id="select-visible"> <span data-text="selectVisible">Select visible</span></label>
+            <span class="muted" id="selection-count" aria-live="polite"></span>
+          </div>
+          <div class="toolbar" aria-label="Credential actions" data-label="actions">
+            <button type="button" id="revalidate-selected" data-text="selectedValidate">Validate selected</button>
+            <button type="button" id="revalidate-all" data-text="allValidate">Validate all</button>
+            <button type="button" id="enable-selected" data-text="enable">Enable</button>
+            <button type="button" id="disable-selected" data-text="disable">Disable</button>
+            <button type="button" id="delete-selected" class="danger">
+              <img src="/v0/resource/plugins/codex-pat/assets/icons/trash-2.svg" alt="">
+              <span data-text="delete">Delete</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" class="check-col"><span class="visually-hidden" data-text="select">Select</span></th>
+                <th scope="col" class="identity-col" data-text="account">Account</th>
+                <th scope="col" data-text="validation">Validation</th>
+                <th scope="col" data-text="readiness">CPA readiness</th>
+              </tr>
+            </thead>
+            <tbody id="account-rows">
+              <tr class="empty-row"><td colspan="4" data-text="lockedRows">Unlock to load credentials.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <aside class="sidebar">
+        <section class="card" aria-labelledby="import-heading">
+          <div class="card-heading">
+            <div>
+              <h2 id="import-heading" data-text="importTitle">Import PATs</h2>
+              <p class="muted" id="import-help" data-text="importHelp">Enter one PAT per line. Duplicate entries are skipped.</p>
+            </div>
+          </div>
+          <form class="import-form" id="import-form" autocomplete="off">
+            <label class="visually-hidden" for="pat" data-text="tokens">Personal access tokens</label>
+            <textarea id="pat" rows="4" maxlength="1638500" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="import-help token-count" disabled></textarea>
+            <p class="muted" id="token-count" aria-live="polite"></p>
+            <button type="submit" id="import-button" class="primary" disabled>
+              <img src="/v0/resource/plugins/codex-pat/assets/icons/key-round.svg" alt="">
+              <span data-text="import">Start import</span>
+            </button>
+          </form>
+        </section>
+
+        <section class="card" aria-labelledby="batch-heading">
+          <div class="card-heading"><h2 id="batch-heading" data-text="batchTitle">Batch activity</h2></div>
+          <div class="batch">
+            <p class="muted" id="batch-state" role="status"></p>
+            <progress id="batch-progress" value="0" max="1" data-label="progress" aria-label="Batch progress" hidden></progress>
+            <div class="toolbar" id="batch-actions" hidden>
+              <button type="button" id="pause" data-text="pause">Pause</button>
+              <button type="button" id="resume" data-text="resume">Resume</button>
+              <button type="button" id="cancel" data-text="cancel">Cancel</button>
+              <button type="button" id="retry" data-text="retry">Retry failures</button>
+              <button type="button" id="clear-results" data-text="clear">Clear</button>
+            </div>
+            <ol id="batch-results" hidden></ol>
+          </div>
+        </section>
+      </aside>
+    </div>
   </main>
 
+  <dialog id="delete-dialog" aria-labelledby="delete-heading" aria-describedby="delete-description">
+    <form method="dialog">
+      <h2 id="delete-heading" data-text="deleteTitle">Delete selected credentials?</h2>
+      <p id="delete-description"></p>
+      <div class="toolbar">
+        <button value="cancel" autofocus data-text="cancel">Cancel</button>
+        <button value="delete" class="danger" data-text="confirmDelete">Delete credentials</button>
+      </div>
+    </form>
+  </dialog>
   <script src="/v0/resource/plugins/codex-pat/assets/app.js" defer></script>
 </body>
 </html>

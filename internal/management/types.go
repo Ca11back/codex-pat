@@ -21,18 +21,21 @@ type revalidateRequest struct {
 }
 
 type accountStatus struct {
-	AuthIndex   string `json:"auth_index"`
-	Name        string `json:"name"`
-	Email       string `json:"email,omitempty"`
-	AccountID   string `json:"account_id,omitempty"`
-	PlanType    string `json:"plan_type,omitempty"`
-	ValidatedAt string `json:"validated_at,omitempty"`
-	Disabled    bool   `json:"disabled"`
-	Unavailable bool   `json:"unavailable"`
-	Readiness   string `json:"readiness"`
+	Action          string `json:"action,omitempty"`
+	ValidationState string `json:"validation_state"`
+	AuthIndex       string `json:"auth_index"`
+	Name            string `json:"name"`
+	Email           string `json:"email,omitempty"`
+	AccountID       string `json:"account_id,omitempty"`
+	PlanType        string `json:"plan_type,omitempty"`
+	ValidatedAt     string `json:"validated_at,omitempty"`
+	Disabled        bool   `json:"disabled"`
+	Unavailable     bool   `json:"unavailable"`
+	Readiness       string `json:"readiness"`
 }
 
 type accountList struct {
+	Partial  bool            `json:"partial"`
 	Accounts []accountStatus `json:"accounts"`
 }
 

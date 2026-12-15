@@ -17,13 +17,11 @@ type RawCaller func(method string, request []byte) ([]byte, error)
 
 // API is the host functionality used by PAT and management services.
 type API interface {
-	HTTPDo(context.Context, string, pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error)
 	HTTPDoLimited(context.Context, string, pluginapi.HTTPRequest, int) (pluginapi.HTTPResponse, error)
 	AuthList(context.Context, string) ([]pluginapi.HostAuthFileEntry, error)
 	AuthGet(context.Context, string, string) (pluginapi.HostAuthGetResponse, error)
 	AuthGetRuntime(context.Context, string, string) (pluginapi.HostAuthGetRuntimeResponse, error)
 	AuthSave(context.Context, string, string, json.RawMessage) (pluginapi.HostAuthSaveResponse, error)
-	Log(context.Context, string, string, map[string]any) error
 }
 
 // ResponseBodyLimitError reports that a streamed host response exceeded the
@@ -47,23 +45,6 @@ type Client struct {
 
 func New(call RawCaller) *Client {
 	return &Client{call: call}
-}
-
-func (c *Client) HTTPDo(ctx context.Context, callbackID string, req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
-	payload := hostHTTPRequest{
-		HostCallbackID: strings.TrimSpace(callbackID),
-		Method:         req.Method,
-		URL:            req.URL,
-		Headers:        cloneHeader(req.Headers),
-		Body:           append([]byte(nil), req.Body...),
-	}
-	var response pluginapi.HTTPResponse
-	if err := c.invoke(ctx, pluginabi.MethodHostHTTPDo, payload, &response); err != nil {
-		return pluginapi.HTTPResponse{}, err
-	}
-	response.Headers = cloneHeader(response.Headers)
-	response.Body = append([]byte(nil), response.Body...)
-	return response, nil
 }
 
 // HTTPDoLimited uses CPA's streaming host bridge so an upstream response is
@@ -179,16 +160,6 @@ func (c *Client) AuthSave(ctx context.Context, callbackID, name string, raw json
 	return response, nil
 }
 
-func (c *Client) Log(ctx context.Context, callbackID, level string, fields map[string]any) error {
-	request := hostLogRequest{
-		HostCallbackID: strings.TrimSpace(callbackID),
-		Level:          strings.TrimSpace(level),
-		Message:        "codex-pat",
-		Fields:         cloneFields(fields),
-	}
-	return c.invoke(ctx, pluginabi.MethodHostLog, request, nil)
-}
-
 func (c *Client) invoke(ctx context.Context, method string, request, response any) error {
 	if c == nil || c.call == nil {
 		return fmt.Errorf("host callback bridge is unavailable")
@@ -239,13 +210,6 @@ type hostHTTPStreamCloseRequest struct {
 	StreamID string `json:"stream_id"`
 }
 
-type hostLogRequest struct {
-	HostCallbackID string         `json:"host_callback_id,omitempty"`
-	Level          string         `json:"level,omitempty"`
-	Message        string         `json:"message,omitempty"`
-	Fields         map[string]any `json:"fields,omitempty"`
-}
-
 type hostAuthGetRequest struct {
 	HostCallbackID string `json:"host_callback_id,omitempty"`
 	AuthIndex      string `json:"auth_index"`
@@ -264,17 +228,6 @@ func cloneHeader(src http.Header) http.Header {
 	dst := make(http.Header, len(src))
 	for key, values := range src {
 		dst[key] = append([]string(nil), values...)
-	}
-	return dst
-}
-
-func cloneFields(src map[string]any) map[string]any {
-	if len(src) == 0 {
-		return nil
-	}
-	dst := make(map[string]any, len(src))
-	for key, value := range src {
-		dst[key] = value
 	}
 	return dst
 }

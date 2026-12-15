@@ -12,11 +12,10 @@ dynamic-library plugin that:
 - parses or persists authentication files;
 - handles credentials or other bounded upstream responses.
 
-The release baseline for `codex-pat v0.1.8` is the CPA `v8.1.2` SDK,
-native ABI v1, and plugin RPC schema v1. The native release smoke uses CPA
-`v8.1.2` (schema 10). v0.1.7 restored the schema-1 subset and was also tested
-against host versions `v7.2.102`, `v7.2.103`, and `v7.2.129` on its supported
-platforms.
+The v0.2.0 target is CPA v8.1.27 SDK (schema 13), native ABI 1 and plugin
+RPC schema 1. The supported CPA v8 baseline starts at v8.0.33 for stable
+relative auth paths. v8.0.0 already has the HTTP API but rewrites disabled
+staging state. Never infer an exact CPA release from the RPC schema.
 
 ### 2. Signatures
 
@@ -51,6 +50,8 @@ host.auth.get_runtime
 host.auth.save
 ```
 
+Use native v8 endpoints for plugin discovery, credential administration and
+model inspection. Use the same API on all supported releases.
 Plugin management routes are exact routes under `/v0/management/`; browser
 resources are exact routes under `/v0/resource/plugins/<plugin-id>/`.
 
@@ -192,11 +193,15 @@ Content-Security-Policy: ...; frame-ancestors 'self'
 - Persist through `host.auth.save` so CPA owns auth-directory resolution and
   runtime registration.
 - Give new records a stable provider/plugin namespace followed by an immutable
-  principal identity component, then optional bounded human-readable metadata.
-  For this plugin the canonical shape is
-  `codex-pat-<24-hex-principal-hash>-<optional-email>-<optional-plan>.json`;
-  `pat` stays immediately after `codex`, and the hash covers the normalized
-  ChatGPT user ID plus workspace/account ID.
+  principal identity component. Use `codex-pat-<24-hex-principal-hash>.json`
+  for new records, hashing user plus workspace ID. Accept legacy bounded
+  email and plan suffixes for existing records.
+- Rotate only the bearer and validated identity fields. Retain legitimate
+  extra metadata and the manual disable flag. Auto-enable only when a
+  validation failure explicitly set `disabled_by_validation`.
+- Return `action` on import and keep `validation_state` independent from
+  CPA `readiness`. Mark partial inventories on unreadable candidates.
+  Lock clears browser credentials, retry state, selection and pending results.
 - Resolve replacement targets by decoding the persisted user/workspace pair,
   not by reconstructing a filename from mutable email or plan metadata.
   Preserve a matching canonical physical filename so CPA's path-derived auth
@@ -209,6 +214,9 @@ Content-Security-Policy: ...; frame-ancestors 'self'
 - Apply that strict namespace to management status, revalidation, and deletion
   links as well; runtime parser compatibility must not grant UI management
   ownership over another plugin's file.
+- When a native delete name matches more than one physical inventory entry
+  by ID, name, or basename, omit the ambiguous target and mark the status
+  inventory partial.
 - Before saving a new canonical target, inspect any host-visible occupied
   filename and fail closed rather than overwrite native/OAuth, third-party,
   malformed plugin-marked, or different-principal data.
@@ -241,7 +249,13 @@ Content-Security-Policy: ...; frame-ancestors 'self'
   authoritative JSON with Unix mode `0600`.
 - Before returning, require final runtime disabled state and update time to
   agree with the final file, and require the file to remain content-equivalent
-  through a settling window. Repair a stale overwrite and repeat the check.
+  through a settling window. Repair only recognized stale writes.
+  Include a fresh write ID on each disabled stage. Mark replacements with
+  `pat_replacing` and allow retry of interrupted first imports only. A lost
+  replacement snapshot requires operator recovery. Compare existing disk
+  state before saving. On failure restore a matching stage only, keep rejected
+  credentials disabled and report uncertain recovery. The ABI cannot make
+  the host save conditional. Do not overwrite an unrecognized concurrent edit.
 
 #### Parser and refresh isolation
 
@@ -261,7 +275,7 @@ Content-Security-Policy: ...; frame-ancestors 'self'
 
 #### Readiness
 
-- `host.auth.save` immediately exposes a generic runtime record before watcher
+- `host.auth.save` can expose a runtime record before watcher
   parsing and model registration necessarily complete.
 - Runtime existence alone is not readiness.
 - For file-backed plugin auth, require a runtime update at or after the final
@@ -308,7 +322,7 @@ must use HTTP(S), and must never be logged with the credential.
 | Same workspace, different user | Create a distinct canonical file and auth index |
 | Host-visible canonical filename occupied by unowned or different-principal data | Reject the save without modifying the target |
 | Syntactically invalid unregistered file occupies the generated path | ABI v1 cannot preflight it; document the limitation and require operator cleanup |
-| Delayed watcher writes an older credential version | Repair final JSON and wait for the staging/final runtime barriers before returning |
+| Delayed watcher writes a known stage from this operation | Repair final JSON and wait for the staging/final runtime barriers before returning |
 | Host returns unexpected/symlink/non-regular auth path | Reject secure rewrite and surface redacted persistence error |
 | Auth destination becomes a symlink/reparse point after validation | Atomically replace the directory entry from a private temporary file; leave the link target's content and mode unchanged |
 | Temporary write, sync, close, or atomic rename fails | Return a wrapped persistence error, clean up the temporary entry, and never fall back to a path-based truncate/write/chmod |
@@ -384,12 +398,12 @@ must use HTTP(S), and must never be logged with the credential.
 
 - Unit: ABI envelope and ownership behavior, parser isolation, refresh
   pass-through, strict credential validation, canonical filename grammar,
-  sanitized optional segments, collision rejection, same-principal filename
+  legacy optional segments, collision rejection, same-principal filename
   preservation, cross-user workspace isolation, third-party filename isolation,
   stale-watcher repair, secure
   rewrite, symlink rejection, bounded stream reads, and redaction.
-- Registration unit: assert ABI 1, SDK schema 10, and independent PAT plugin
-  schema 1; host schemas 1, 2, 3, 4, 10, and a larger future value succeed for both
+- Registration unit: assert ABI 1, SDK schema 13, and independent PAT plugin
+  schema 1; host schemas 1, 6, 10, 13, and a larger future value succeed for both
   register and reconfigure; response schema 1; exactly two capabilities; stable
   zero/missing-schema rejection; and stable malformed-JSON rejection.
 - Management: every authenticated route must return 401 without a key; static
@@ -398,7 +412,7 @@ must use HTTP(S), and must never be logged with the credential.
   `frame-ancestors 'self'`.
 - Integration: require each source-based CPA target to have the expected exact
   tag and a clean worktree. Build one shared library, then load/register that
-  same artifact on the current verified CPA v8.1.2/schema-10 host and complete
+  same artifact on the current verified CPA v8.1.27/schema-13 host and complete
   a real host callback. Historical host schemas are covered by the compatibility
   audit and registration unit tests. Continue with the
   full target-CPA lifecycle: mock upstream validation, assert `0600`, replacement/invalidation,

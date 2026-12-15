@@ -12,9 +12,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
@@ -28,9 +30,9 @@ import (
 )
 
 const (
-	defaultPluginVersion = "0.1.8"
-	upgradeFromVersion   = "0.1.6"
-	verifiedCPAVersion   = "v8.1.2"
+	defaultPluginVersion = "0.2.0"
+	upgradeFromVersion   = "0.1.8"
+	verifiedCPAVersion   = "v8.1.27"
 	managementKey        = "codex-pat-integration-management-key"
 	clientAPIKey         = "codex-pat-integration-client-key"
 	whoamiPath           = "/api/accounts/v1/user-auth-credential/whoami"
@@ -241,7 +243,6 @@ func (p *cpaProcess) stop(t *testing.T) {
 }
 
 type smokeEnvironment struct {
-	root                  string
 	tempDir               string
 	authDir               string
 	pluginDir             string
@@ -292,7 +293,7 @@ func prepareEnvironment(t *testing.T) smokeEnvironment {
 		runCommand(t, root, []string{"CGO_ENABLED=1"}, "go", "build", "-trimpath", "-buildvcs=false", "-buildmode=c-shared", "-ldflags", "-s -w -X main.version="+pluginVersion, "-o", pluginSourcePath, "./cmd/codex-pat")
 	}
 	previousPluginPath := filepath.Join(pluginDir, "codex-pat-v"+upgradeFromVersion+".so")
-	runCommand(t, root, []string{"CGO_ENABLED=1"}, "go", "build", "-trimpath", "-buildvcs=false", "-buildmode=c-shared", "-ldflags", "-s -w -X main.version="+upgradeFromVersion, "-o", previousPluginPath, "./cmd/codex-pat")
+	preparePreviousPlugin(t, root, tempDir, previousPluginPath)
 
 	cpaBinary := strings.TrimSpace(os.Getenv("CPA_BIN"))
 	if cpaBinary == "" {
@@ -311,7 +312,6 @@ func prepareEnvironment(t *testing.T) smokeEnvironment {
 
 	port := freePort(t)
 	return smokeEnvironment{
-		root:                  root,
 		tempDir:               tempDir,
 		authDir:               authDir,
 		pluginDir:             pluginDir,
@@ -325,6 +325,31 @@ func prepareEnvironment(t *testing.T) smokeEnvironment {
 		port:                  port,
 		baseURL:               fmt.Sprintf("http://127.0.0.1:%d", port),
 	}
+}
+
+func preparePreviousPlugin(t *testing.T, root, tempDir, destination string) {
+	t.Helper()
+	if supplied := strings.TrimSpace(os.Getenv("CODEX_PAT_PREVIOUS_PLUGIN")); supplied != "" {
+		if !filepath.IsAbs(supplied) {
+			supplied = filepath.Join(root, supplied)
+		}
+		copyFile(t, supplied, destination, 0o755)
+		return
+	}
+
+	sourceDir := filepath.Join(tempDir, "previous-source")
+	if err := os.Mkdir(sourceDir, 0o755); err != nil {
+		t.Fatalf("create previous plugin source directory: %v", err)
+	}
+	tag := "refs/tags/v" + upgradeFromVersion
+	archivePath := filepath.Join(tempDir, "previous-source.tar")
+	cmd := exec.Command("git", "archive", "--format=tar", "--output="+archivePath, tag)
+	cmd.Dir = root
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("archive prior release %s: %v\n%s\nSupply CODEX_PAT_PREVIOUS_PLUGIN when the tag is unavailable", tag, err, output)
+	}
+	runCommand(t, sourceDir, nil, "tar", "-xf", archivePath)
+	runCommand(t, sourceDir, []string{"CGO_ENABLED=1"}, "go", "build", "-trimpath", "-buildvcs=false", "-buildmode=c-shared", "-ldflags", "-s -w -X main.version="+upgradeFromVersion, "-o", destination, "./cmd/codex-pat")
 }
 
 func verifyCPASource(t *testing.T, source string) {
@@ -401,6 +426,10 @@ func freePort(t *testing.T) int {
 
 func writeCPAConfig(t *testing.T, env smokeEnvironment, pluginEnabled bool) {
 	t.Helper()
+	configAuthDir := env.authDir
+	if os.Getenv("CPA_RELATIVE_AUTH_DIR") == "1" {
+		configAuthDir = "./auth"
+	}
 	config := fmt.Sprintf(`host: "127.0.0.1"
 port: %d
 remote-management:
@@ -423,7 +452,7 @@ plugins:
       enabled: %t
       store:
         version: %s
-`, env.port, strconv.Quote(managementKey), strconv.Quote(env.authDir), strconv.Quote(clientAPIKey), strconv.Quote(env.pluginDir), pluginEnabled, strconv.Quote(env.pluginVersion))
+`, env.port, strconv.Quote(managementKey), strconv.Quote(configAuthDir), strconv.Quote(clientAPIKey), strconv.Quote(env.pluginDir), pluginEnabled, strconv.Quote(env.pluginVersion))
 	if err := os.WriteFile(env.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write CPA config: %v", err)
 	}
@@ -478,7 +507,7 @@ func waitForPlugin(t *testing.T, client *http.Client, baseURL, logPath, pluginVe
 	deadline := time.Now().Add(15 * time.Second)
 	var lastBody []byte
 	for time.Now().Before(deadline) {
-		status, body := doRequest(t, client, http.MethodGet, baseURL+"/v0/management/plugins", managementKey, nil)
+		status, body := doRequest(t, client, http.MethodGet, baseURL+"/v8/management/plugins", managementKey, nil)
 		lastBody = body
 		if status == http.StatusOK {
 			var response struct {
@@ -535,7 +564,7 @@ func waitForFileRemoval(t *testing.T, path string) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("unselected plugin artifact was not removed: %s", path)
+	t.Fatalf("file was not removed: %s", path)
 }
 
 func waitForPATFile(t *testing.T, authDir string) string {
@@ -577,7 +606,7 @@ func waitForAuthIndex(t *testing.T, client *http.Client, baseURL, name string) s
 	deadline := time.Now().Add(15 * time.Second)
 	var lastBody []byte
 	for time.Now().Before(deadline) {
-		status, body := doRequest(t, client, http.MethodGet, baseURL+"/v0/management/auth-files", managementKey, nil)
+		status, body := doRequest(t, client, http.MethodGet, baseURL+"/v8/management/credentials", managementKey, nil)
 		lastBody = body
 		if status == http.StatusOK {
 			var response struct {
@@ -605,7 +634,7 @@ func waitForAuthIndexRemoval(t *testing.T, client *http.Client, baseURL, name st
 	deadline := time.Now().Add(10 * time.Second)
 	var lastBody []byte
 	for time.Now().Before(deadline) {
-		status, body := doRequest(t, client, http.MethodGet, baseURL+"/v0/management/auth-files", managementKey, nil)
+		status, body := doRequest(t, client, http.MethodGet, baseURL+"/v8/management/credentials", managementKey, nil)
 		lastBody = body
 		if status == http.StatusOK {
 			var response struct {
@@ -634,10 +663,10 @@ func waitForAuthIndexRemoval(t *testing.T, client *http.Client, baseURL, name st
 func waitForModel(t *testing.T, client *http.Client, baseURL, name string) string {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
-	url := baseURL + "/v0/management/auth-files/models?name=" + name
+	modelURL := baseURL + "/v8/management/credentials/models?name=" + url.QueryEscape(name)
 	var lastBody []byte
 	for time.Now().Before(deadline) {
-		status, body := doRequest(t, client, http.MethodGet, url, managementKey, nil)
+		status, body := doRequest(t, client, http.MethodGet, modelURL, managementKey, nil)
 		lastBody = body
 		if status == http.StatusOK {
 			var response struct {
@@ -655,7 +684,7 @@ func waitForModel(t *testing.T, client *http.Client, baseURL, name string) strin
 	return ""
 }
 
-func waitForPluginReadiness(t *testing.T, client *http.Client, baseURL, logPath, name, readiness string) {
+func waitForPluginStatus(t *testing.T, client *http.Client, baseURL, logPath, name, readiness, validation string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	var lastBody []byte
@@ -666,14 +695,16 @@ func waitForPluginReadiness(t *testing.T, client *http.Client, baseURL, logPath,
 			var response struct {
 				Data struct {
 					Accounts []struct {
-						Name      string `json:"name"`
-						Readiness string `json:"readiness"`
+						Name            string `json:"name"`
+						Readiness       string `json:"readiness"`
+						ValidationState string `json:"validation_state"`
+						ValidatedAt     string `json:"validated_at"`
 					} `json:"accounts"`
 				} `json:"data"`
 			}
 			if json.Unmarshal(body, &response) == nil {
 				for _, account := range response.Data.Accounts {
-					if account.Name == name && account.Readiness == readiness {
+					if account.Name == name && account.Readiness == readiness && account.ValidationState == validation && account.ValidatedAt != "" {
 						return
 					}
 				}
@@ -682,7 +713,24 @@ func waitForPluginReadiness(t *testing.T, client *http.Client, baseURL, logPath,
 		time.Sleep(100 * time.Millisecond)
 	}
 	logs, _ := os.ReadFile(logPath)
-	t.Fatalf("plugin status for %s did not reach %s; last response=%s\nCPA logs:\n%s", name, readiness, lastBody, logs)
+	t.Fatalf("plugin status for %s did not reach readiness=%s and validation_state=%s with a validation timestamp; last response=%s\nCPA logs:\n%s", name, readiness, validation, lastBody, logs)
+}
+
+func assertMutationResponse(t *testing.T, status int, body []byte, wantStatus int, wantAction string) {
+	t.Helper()
+	var response struct {
+		Data struct {
+			Action          string `json:"action"`
+			ValidationState string `json:"validation_state"`
+			ValidatedAt     string `json:"validated_at"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatalf("decode mutation response with status %d: %v", status, err)
+	}
+	if status != wantStatus || response.Data.Action != wantAction || response.Data.ValidationState != "valid" || response.Data.ValidatedAt == "" {
+		t.Fatalf("mutation response = %d %s, want %d with action=%s and a valid validation result", status, body, wantStatus, wantAction)
+	}
 }
 
 func readJSONObject(t *testing.T, path string) map[string]any {
@@ -761,6 +809,88 @@ func fakePAT(label string) string {
 	return "at-" + strings.Repeat(label+"-", 4) + "not-a-real-credential"
 }
 
+func exerciseLegacyCredential(t *testing.T, client *http.Client, env smokeEnvironment, logPath, path, authIndex, rotatedPAT string, secrets []string) {
+	t.Helper()
+	name := filepath.Base(path)
+	patch := map[string]any{
+		"name":                  name,
+		"weight":                4,
+		"request_retry":         2,
+		"integration_extension": map[string]any{"label": "kept", "flags": []string{"one", "two"}},
+	}
+	status, body := doRequest(t, client, http.MethodPatch, env.baseURL+"/v8/management/credentials/fields", managementKey, patch)
+	assertNoSecret(t, body, secrets...)
+	if status != http.StatusOK {
+		t.Fatalf("native fields patch status = %d, want 200; body=%s", status, body)
+	}
+	assertFields := func(credential map[string]any, lifecycle string, fedramp bool) {
+		t.Helper()
+		for field, want := range map[string]any{
+			"disabled":              true,
+			"weight":                float64(4),
+			"request_retry":         float64(2),
+			"integration_extension": map[string]any{"label": "kept", "flags": []any{"one", "two"}},
+		} {
+			if got := credential[field]; !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s persisted %s = %#v, want %#v", lifecycle, field, got, want)
+			}
+		}
+		headers, _ := credential["headers"].(map[string]any)
+		value, exists := headers["X-OpenAI-Fedramp"]
+		if (fedramp && value != "true") || (!fedramp && exists) || credential["chatgpt_account_is_fedramp"] != fedramp {
+			t.Fatalf("%s did not persist the validated FedRAMP settings", lifecycle)
+		}
+	}
+	setDisabled := func(disabled bool) {
+		t.Helper()
+		status, body := doRequest(t, client, http.MethodPatch, env.baseURL+"/v8/management/credentials/status", managementKey, map[string]any{
+			"name": name, "auth_index": authIndex, "disabled": disabled,
+		})
+		assertNoSecret(t, body, secrets...)
+		if status != http.StatusOK {
+			t.Fatalf("native status patch disabled=%t status = %d, want 200; body=%s", disabled, status, body)
+		}
+		waitForCredentialField(t, path, "disabled", disabled)
+	}
+	// Finish applying the native metadata update before issuing a separate status update.
+	waitForCredentialField(t, path, "weight", float64(4))
+	setDisabled(true)
+	waitForPluginStatus(t, client, env.baseURL, logPath, name, "disabled", "valid")
+
+	status, body = doRequest(t, client, http.MethodPost, env.baseURL+"/v0/management/plugins/codex-pat/revalidate", managementKey, map[string]string{"auth_index": authIndex})
+	assertNoSecret(t, body, secrets...)
+	if status != http.StatusOK {
+		t.Fatalf("manually disabled legacy revalidation status = %d, want 200; body=%s", status, body)
+	}
+	assertFields(readJSONObject(t, path), "revalidation", true)
+	waitForPluginStatus(t, client, env.baseURL, logPath, name, "disabled", "valid")
+
+	for _, action := range []string{"updated", "unchanged"} {
+		status, body = doRequest(t, client, http.MethodPost, env.baseURL+"/v0/management/plugins/codex-pat/import", managementKey, map[string]string{"pat": rotatedPAT})
+		assertNoSecret(t, body, secrets...)
+		assertMutationResponse(t, status, body, http.StatusAccepted, action)
+		credential := waitForCredentialField(t, path, "access_token", rotatedPAT)
+		assertFields(credential, action, false)
+		if files := waitForPATFileCount(t, env.authDir, 1); files[0] != path {
+			t.Fatalf("upgrade did not preserve legacy basename: %v", files)
+		}
+		if index := waitForAuthIndex(t, client, env.baseURL, name); index != authIndex {
+			t.Fatalf("legacy auth_index changed after %s: got %q, want %q", action, index, authIndex)
+		}
+		waitForPluginStatus(t, client, env.baseURL, logPath, name, "disabled", "valid")
+	}
+	setDisabled(false)
+	waitForPluginStatus(t, client, env.baseURL, logPath, name, "ready", "valid")
+	_ = waitForModel(t, client, env.baseURL, name)
+	status, body = doRequest(t, client, http.MethodDelete, env.baseURL+"/v8/management/credentials?name="+url.QueryEscape(name), managementKey, nil)
+	assertNoSecret(t, body, secrets...)
+	if status != http.StatusOK {
+		t.Fatalf("native deletion of legacy credential status = %d, want 200; body=%s", status, body)
+	}
+	waitForFileRemoval(t, path)
+	waitForAuthIndexRemoval(t, client, env.baseURL, name)
+}
+
 func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	if testing.Short() {
 		t.Skip("CPA process integration is disabled by -short")
@@ -780,7 +910,9 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	principalReplacementPAT := fakePAT("principal-replacement")
 	sameWorkspaceOtherUserPAT := fakePAT("same-workspace-other-user")
 	secondWorkspacePAT := fakePAT("second-workspace")
-	allSecrets := []string{validPAT, invalidPAT, malformedPAT, incompletePAT, transientPAT, replacementPAT, principalReplacementPAT, sameWorkspaceOtherUserPAT, secondWorkspacePAT}
+	legacyPAT := fakePAT("legacy")
+	rotatedLegacyPAT := fakePAT("legacy-rotated")
+	allSecrets := []string{validPAT, invalidPAT, malformedPAT, incompletePAT, transientPAT, replacementPAT, principalReplacementPAT, sameWorkspaceOtherUserPAT, secondWorkspacePAT, legacyPAT, rotatedLegacyPAT}
 	currentPAT := validPAT
 
 	backend.setWhoami(validPAT, http.StatusOK, validWhoami("user-integration", "workspace-integration", "integration@example.invalid", "pro", true))
@@ -792,8 +924,11 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	backend.setWhoami(principalReplacementPAT, http.StatusOK, validWhoami("user-integration", "workspace-integration", "integration@example.invalid", "business", true))
 	backend.setWhoami(sameWorkspaceOtherUserPAT, http.StatusOK, validWhoami("user-other", "workspace-integration", "integration@example.invalid", "pro", true))
 	backend.setWhoami(secondWorkspacePAT, http.StatusOK, validWhoami("user-integration", "workspace-second", "integration@example.invalid", "plus", false))
+	backend.setWhoami(legacyPAT, http.StatusOK, validWhoami("user-legacy", "workspace-legacy", "tag+legacy@example.invalid", "pro", true))
+	backend.setWhoami(rotatedLegacyPAT, http.StatusOK, validWhoami("user-legacy", "workspace-legacy", "updated@example.invalid", "business", false))
 
-	oauthFixture := []byte(`{"type":"codex","access_token":"fake-oauth-access","id_token":"fake-oauth-id","account_id":"oauth-workspace","disabled":true}`)
+	// CPA v8.0.33 normalizes JSON key order on startup, including with plugins disabled.
+	oauthFixture := []byte(`{"access_token":"fake-oauth-access","account_id":"oauth-workspace","disabled":true,"id_token":"fake-oauth-id","type":"codex"}`)
 	oauthPath := filepath.Join(env.authDir, "codex-oauth-fixture.json")
 	if err := os.WriteFile(oauthPath, oauthFixture, 0o600); err != nil {
 		t.Fatalf("write OAuth isolation fixture: %v", err)
@@ -808,6 +943,17 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	process := startCPA(t, env.cpaBinary, env.tempDir, env.configPath, authAPIBase, env.port)
 	t.Cleanup(func() { process.stop(t) })
 	waitForPlugin(t, client, env.baseURL, process.logPath, env.previousPluginVersion, true)
+	status, body := doRequest(t, client, http.MethodPost, env.baseURL+"/v0/management/plugins/codex-pat/import", managementKey, map[string]string{"pat": legacyPAT})
+	assertNoSecret(t, body, allSecrets...)
+	if status != http.StatusAccepted {
+		t.Fatalf("prior release import status = %d, want 202; body=%s", status, body)
+	}
+	legacyPath := waitForPATFile(t, env.authDir)
+	legacyName := filepath.Base(legacyPath)
+	if !strings.HasSuffix(legacyName, "-tag+legacy@example.invalid-pro.json") {
+		t.Fatalf("prior release credential basename = %q, want legacy email and plan suffix", legacyName)
+	}
+	legacyIndex := waitForAuthIndex(t, client, env.baseURL, legacyName)
 	process.stop(t)
 	if _, err := os.Stat(env.previousPluginPath); err != nil {
 		t.Fatalf("previous plugin artifact was not available before upgrade: %v", err)
@@ -820,8 +966,12 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	if _, err := os.Stat(env.pluginPath); err != nil {
 		t.Fatalf("selected release plugin artifact is unavailable after upgrade: %v", err)
 	}
+	if index := waitForAuthIndex(t, client, env.baseURL, legacyName); index != legacyIndex {
+		t.Fatalf("legacy auth_index changed after native upgrade: got %q, want %q", index, legacyIndex)
+	}
+	exerciseLegacyCredential(t, client, env, process.logPath, legacyPath, legacyIndex, rotatedLegacyPAT, allSecrets)
 
-	status, body := doRequest(t, client, http.MethodGet, env.baseURL+"/v0/management/plugins", "", nil)
+	status, body = doRequest(t, client, http.MethodGet, env.baseURL+"/v8/management/plugins", "", nil)
 	if status != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated plugin list status = %d, want 401; body=%s", status, body)
 	}
@@ -832,7 +982,8 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	}{
 		{method: http.MethodGet, path: "/v0/management/plugins/codex-pat/status"},
 		{method: http.MethodPost, path: "/v0/management/plugins/codex-pat/revalidate", body: map[string]string{"auth_index": "not-present"}},
-		{method: http.MethodDelete, path: "/v0/management/auth-files?name=codex-pat-not-present.json"},
+		{method: http.MethodPatch, path: "/v8/management/credentials/status", body: map[string]any{"name": "not-present.json", "disabled": true}},
+		{method: http.MethodDelete, path: "/v8/management/credentials?name=codex-pat-not-present.json"},
 	} {
 		status, body = doRequest(t, loopbackClient(t, index+2), request.method, env.baseURL+request.path, "", request.body)
 		if status != http.StatusUnauthorized {
@@ -905,7 +1056,7 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 		}
 	}
 
-	canonicalCollisionName := patlogic.FileName("workspace-integration", "user-integration", "integration@example.invalid", "pro")
+	canonicalCollisionName := patlogic.FileName("workspace-integration", "user-integration", "", "")
 	differentAccountPAT := fakePAT("different-account")
 	malformedCollisionPAT := "at-incomplete"
 	allSecrets = append(allSecrets, differentAccountPAT, malformedCollisionPAT)
@@ -950,7 +1101,7 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 			if !bytes.Equal(beforeCollision, afterCollision) {
 				t.Fatal("collision import modified the occupied canonical file")
 			}
-			status, body = doRequest(t, client, http.MethodDelete, env.baseURL+"/v0/management/auth-files?name="+canonicalCollisionName, managementKey, nil)
+			status, body = doRequest(t, client, http.MethodDelete, env.baseURL+"/v8/management/credentials?name="+url.QueryEscape(canonicalCollisionName), managementKey, nil)
 			if status != http.StatusOK {
 				t.Fatalf("collision cleanup status = %d, want 200; body=%s", status, body)
 			}
@@ -960,10 +1111,8 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	}
 
 	status, body = doRequest(t, client, http.MethodPost, env.baseURL+"/v0/management/plugins/codex-pat/import", managementKey, map[string]string{"pat": validPAT})
-	if status != http.StatusAccepted {
-		t.Fatalf("valid import status = %d, want 202; body=%s", status, body)
-	}
 	assertNoSecret(t, body, allSecrets...)
+	assertMutationResponse(t, status, body, http.StatusAccepted, "created")
 
 	whoamiRequest := backend.lastWhoami(t)
 	if whoamiRequest.method != http.MethodGet || whoamiRequest.uri != whoamiPath {
@@ -981,8 +1130,8 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 
 	patPath := waitForPATFile(t, env.authDir)
 	patName := filepath.Base(patPath)
-	if want := patlogic.FileName("workspace-integration", "user-integration", "integration@example.invalid", "pro"); patName != want {
-		t.Fatalf("canonical PAT filename = %q, want %q", patName, want)
+	if patName != canonicalCollisionName {
+		t.Fatalf("canonical PAT filename = %q, want principal hash only %q", patName, canonicalCollisionName)
 	}
 	fileInfo, err := os.Stat(patPath)
 	if err != nil {
@@ -1047,7 +1196,7 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	}
 
 	authIndex := waitForAuthIndex(t, client, env.baseURL, patName)
-	waitForPluginReadiness(t, client, env.baseURL, process.logPath, patName, "ready")
+	waitForPluginStatus(t, client, env.baseURL, process.logPath, patName, "ready", "valid")
 	beforeTransient, err := os.ReadFile(patPath)
 	if err != nil {
 		t.Fatalf("read PAT before transient revalidation: %v", err)
@@ -1079,12 +1228,13 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	if status < 400 || status >= 500 {
 		t.Fatalf("definitive invalidation status = %d, want a domain client error; body=%s", status, body)
 	}
+	assertNoSecret(t, body, allSecrets...)
 	waitForCredentialField(t, patPath, "disabled", true)
+	waitForPluginStatus(t, client, env.baseURL, process.logPath, patName, "disabled", "invalid")
 
 	status, body = doRequest(t, client, http.MethodPost, env.baseURL+"/v0/management/plugins/codex-pat/import", managementKey, map[string]string{"pat": replacementPAT})
-	if status != http.StatusAccepted {
-		t.Fatalf("replacement import status = %d, want 202; body=%s", status, body)
-	}
+	assertNoSecret(t, body, allSecrets...)
+	assertMutationResponse(t, status, body, http.StatusAccepted, "updated")
 	replacedCredential := waitForCredentialField(t, patPath, "access_token", replacementPAT)
 	if got, exists := replacedCredential["disabled"]; exists && got != false {
 		t.Fatalf("replacement import disabled = %#v, want false or omitted", got)
@@ -1096,6 +1246,7 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	if files := waitForPATFileCount(t, env.authDir, 1); files[0] != patPath {
 		t.Fatalf("same-principal replacement changed deterministic file: %v", files)
 	}
+	waitForPluginStatus(t, client, env.baseURL, process.logPath, patName, "ready", "valid")
 
 	status, body = doRequest(t, client, http.MethodPost, env.baseURL+"/v0/management/plugins/codex-pat/import", managementKey, map[string]string{"pat": sameWorkspaceOtherUserPAT})
 	if status != http.StatusAccepted {
@@ -1103,7 +1254,7 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	}
 	assertNoSecret(t, body, allSecrets...)
 	principalFiles := waitForPATFileCount(t, env.authDir, 2)
-	otherUserName := patlogic.FileName("workspace-integration", "user-other", "integration@example.invalid", "pro")
+	otherUserName := patlogic.FileName("workspace-integration", "user-other", "", "")
 	otherUserPath := filepath.Join(env.authDir, otherUserName)
 	if !slices.Contains(principalFiles, otherUserPath) || !slices.Contains(principalFiles, patPath) {
 		t.Fatalf("same-workspace users did not retain distinct files: %v", principalFiles)
@@ -1188,7 +1339,7 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 		t.Fatalf("second workspace import status = %d, want 202; body=%s", status, body)
 	}
 	workspaceFiles := waitForPATFileCount(t, env.authDir, 3)
-	secondName := patlogic.FileName("workspace-second", "user-integration", "integration@example.invalid", "plus")
+	secondName := patlogic.FileName("workspace-second", "user-integration", "", "")
 	secondPath := filepath.Join(env.authDir, secondName)
 	if !slices.Contains(workspaceFiles, secondPath) {
 		t.Fatalf("second workspace did not create a distinct auth file: %v", workspaceFiles)
@@ -1224,12 +1375,12 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	if !bytes.Equal(primaryBeforeSecondWorkspace, primaryAfterSecondWorkspace) || !bytes.Equal(otherUserBeforeSecondWorkspace, otherUserAfterSecondWorkspace) {
 		t.Fatal("second workspace import modified an existing principal credential")
 	}
-	status, body = doRequest(t, client, http.MethodDelete, env.baseURL+"/v0/management/auth-files?name="+filepath.Base(secondPath), managementKey, nil)
+	status, body = doRequest(t, client, http.MethodDelete, env.baseURL+"/v8/management/credentials?name="+url.QueryEscape(filepath.Base(secondPath)), managementKey, nil)
 	if status != http.StatusOK {
 		t.Fatalf("second workspace cleanup status = %d, want 200; body=%s", status, body)
 	}
 	waitForPATFileCount(t, env.authDir, 2)
-	status, body = doRequest(t, client, http.MethodDelete, env.baseURL+"/v0/management/auth-files?name="+otherUserName, managementKey, nil)
+	status, body = doRequest(t, client, http.MethodDelete, env.baseURL+"/v8/management/credentials?name="+url.QueryEscape(otherUserName), managementKey, nil)
 	if status != http.StatusOK {
 		t.Fatalf("same-workspace other-user cleanup status = %d, want 200; body=%s", status, body)
 	}
@@ -1319,7 +1470,7 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	writeCPAConfig(t, env, true)
 	process = startCPA(t, env.cpaBinary, env.tempDir, env.configPath, authAPIBase, env.port)
 	waitForPlugin(t, client, env.baseURL, process.logPath, env.pluginVersion, true)
-	status, body = doRequest(t, client, http.MethodDelete, env.baseURL+"/v0/management/auth-files?name="+patName, managementKey, nil)
+	status, body = doRequest(t, client, http.MethodDelete, env.baseURL+"/v8/management/credentials?name="+url.QueryEscape(patName), managementKey, nil)
 	if status != http.StatusOK {
 		t.Fatalf("native auth-file deletion status = %d, want 200; body=%s", status, body)
 	}
@@ -1336,6 +1487,9 @@ func TestCPACodexPATBlackBoxSmoke(t *testing.T) {
 	}
 
 	process.stop(t)
+	if current, errRead := os.ReadFile(oauthPath); errRead != nil || !bytes.Equal(current, oauthFixture) {
+		t.Fatalf("OAuth fixture was modified during the lifecycle: err=%v body=%s", errRead, current)
+	}
 	logs, err := os.ReadFile(process.logPath)
 	if err != nil {
 		t.Fatalf("read CPA integration log: %v", err)

@@ -8,14 +8,17 @@ import (
 type ErrorKind string
 
 const (
-	ErrorInvalidInput      ErrorKind = "invalid_input"
-	ErrorAuthentication    ErrorKind = "authentication_failed"
-	ErrorRejected          ErrorKind = "validation_rejected"
-	ErrorRateLimited       ErrorKind = "rate_limited"
-	ErrorTransient         ErrorKind = "transient_failure"
-	ErrorMalformedResponse ErrorKind = "malformed_response"
-	ErrorAccountMismatch   ErrorKind = "account_mismatch"
-	ErrorPersistence       ErrorKind = "persistence_failed"
+	ErrorInvalidInput       ErrorKind = "invalid_input"
+	ErrorAuthentication     ErrorKind = "authentication_failed"
+	ErrorRejected           ErrorKind = "validation_rejected"
+	ErrorRateLimited        ErrorKind = "rate_limited"
+	ErrorTransient          ErrorKind = "transient_failure"
+	ErrorMalformedResponse  ErrorKind = "malformed_response"
+	ErrorAccountMismatch    ErrorKind = "account_mismatch"
+	ErrorPersistence        ErrorKind = "persistence_failed"
+	ErrorCredentialConflict ErrorKind = "credential_conflict"
+	ErrorSyncTimeout        ErrorKind = "sync_timeout"
+	ErrorRecoveryFailed     ErrorKind = "recovery_failed"
 )
 
 // Error describes a redacted PAT lifecycle failure. It never includes a token

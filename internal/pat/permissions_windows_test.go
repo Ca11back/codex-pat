@@ -30,7 +30,12 @@ func TestReplaceFile0600ReplacesSymlinkWithoutFollowingIt(t *testing.T) {
 		t.Fatalf("create Windows symlink regression fixture: %v", err)
 	}
 	payload := []byte(`{"access_token":"exact-payload"}`)
-	if err := replaceFile0600(destination, payload); err != nil {
+	root, err := os.OpenRoot(filepath.Dir(destination))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := replaceRootFile0600(root, filepath.Base(destination), payload, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -44,7 +49,12 @@ func TestReplaceFile0600ReplacesRegularFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := []byte("new credential bytes\r\n")
-	if err := replaceFile0600(destination, payload); err != nil {
+	root, err := os.OpenRoot(filepath.Dir(destination))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := replaceRootFile0600(root, filepath.Base(destination), payload, nil); err != nil {
 		t.Fatal(err)
 	}
 	assertWindowsReplacement(t, destination, payload)

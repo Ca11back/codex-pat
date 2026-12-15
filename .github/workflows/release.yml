@@ -6,7 +6,7 @@ on:
       version:
         description: Dotted plugin version without the v prefix
         required: true
-        default: 0.1.8
+        default: 0.2.0
         type: string
       mode:
         description: Verify artifacts or publish the GitHub Release
@@ -34,27 +34,27 @@ jobs:
           - goos: linux
             goarch: amd64
             runner: ubuntu-24.04
-            cpa_asset: CLIProxyAPI_8.1.2_linux_amd64.tar.gz
+            cpa_asset: CLIProxyAPI_8.1.27_linux_amd64.tar.gz
           - goos: linux
             goarch: arm64
             runner: ubuntu-24.04-arm
-            cpa_asset: CLIProxyAPI_8.1.2_linux_aarch64.tar.gz
+            cpa_asset: CLIProxyAPI_8.1.27_linux_aarch64.tar.gz
           - goos: darwin
             goarch: amd64
             runner: macos-15-intel
-            cpa_asset: CLIProxyAPI_8.1.2_darwin_amd64.tar.gz
+            cpa_asset: CLIProxyAPI_8.1.27_darwin_amd64.tar.gz
           - goos: darwin
             goarch: arm64
             runner: macos-15
-            cpa_asset: CLIProxyAPI_8.1.2_darwin_aarch64.tar.gz
+            cpa_asset: CLIProxyAPI_8.1.27_darwin_aarch64.tar.gz
           - goos: windows
             goarch: amd64
             runner: windows-2025
-            cpa_asset: CLIProxyAPI_8.1.2_windows_amd64.zip
+            cpa_asset: CLIProxyAPI_8.1.27_windows_amd64.zip
           - goos: windows
             goarch: arm64
             runner: windows-11-arm
-            cpa_asset: CLIProxyAPI_8.1.2_windows_aarch64.zip
+            cpa_asset: CLIProxyAPI_8.1.27_windows_aarch64.zip
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
@@ -62,7 +62,7 @@ jobs:
       GOOS: ${{ matrix.goos }}
       GOARCH: ${{ matrix.goarch }}
       CGO_ENABLED: "1"
-      CPA_VERSION: v8.1.2
+      CPA_VERSION: v8.1.27
     steps:
       - uses: actions/checkout@v4
 
@@ -173,7 +173,7 @@ jobs:
           gh release download $env:CPA_VERSION --repo router-for-me/CLIProxyAPI --pattern $env:CPA_ASSET --dir cpa
           Expand-Archive -Path (Join-Path cpa $env:CPA_ASSET) -DestinationPath cpa/unpacked
           $cpaBinary = Get-ChildItem cpa/unpacked -Recurse -File -Filter cli-proxy-api.exe | Select-Object -First 1
-          if (-not $cpaBinary) { throw 'CPA v8.1.2 executable not found in release archive' }
+          if (-not $cpaBinary) { throw 'CPA v8.1.27 executable not found in release archive' }
           Add-Content $env:GITHUB_ENV "CPA_BIN=$($cpaBinary.FullName)"
 
       - name: Verify official CPA Go toolchains
@@ -198,6 +198,17 @@ jobs:
             -cpa "${CPA_BIN}" \
             -plugin "dist/codex-pat-v${VERSION}${extension}" \
             -version "${VERSION}"
+
+      - name: Check credential lifecycle and upgrade on Linux
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        shell: bash
+        run: |
+          git fetch --no-tags origin refs/tags/v0.1.8:refs/tags/v0.1.8
+          go test -race ./...
+          go vet ./...
+          python3 -m unittest scripts/release_test.py
+          CODEX_PAT_PLUGIN="dist/codex-pat-v${VERSION}.so" CODEX_PAT_VERSION="${VERSION}" \
+            go test -tags=integration -count=1 ./integration
 
       - name: Package native library
         shell: bash
@@ -294,7 +305,7 @@ jobs:
           gh release create "v${VERSION}" \
             release/codex-pat_*.zip release/checksums.txt \
             --target "${GITHUB_SHA}" --title "codex-pat v${VERSION}" \
-            --notes "Adds Intel macOS (darwin/amd64) and Windows ARM64, completing the six-platform release matrix. On Intel macOS, calls between the CPA and plugin Go runtimes run on separate native threads. All six builds passed native load, registration, and host callback tests with official CPA v8.1.2. The plugin declares RPC schema v1 and accepts host schemas 1 and newer for the auth-provider and management-api interfaces." \
+            --notes "Codex PAT v0.2.0 uses CPA v8 built-in management endpoints, preserves settings on token rotation and adds bilingual bulk credential management. Plugin management and resource paths remain unchanged." \
             --generate-notes --draft
           gh release view "v${VERSION}" --json isDraft,targetCommitish,assets > release/remote-release.json
           python3 - <<'PY'

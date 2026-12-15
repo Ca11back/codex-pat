@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -100,7 +101,8 @@ func (h *Handler) handleImport(ctx context.Context, callbackID string, body []by
 	if err != nil {
 		return patFailureResponse(err)
 	}
-	status := statusFromCredential(result.Credential, "", result.FileName, false, false, "pending")
+	status := statusFromCredential(result.Credential, result.AuthIndex, result.FileName, false, false, "pending")
+	status.Action = result.Action
 	return jsonDataResponse(http.StatusAccepted, status)
 }
 
@@ -109,7 +111,7 @@ func (h *Handler) handleStatus(ctx context.Context, callbackID string) pluginapi
 	if err != nil {
 		return jsonErrorResponse(http.StatusServiceUnavailable, "host_unavailable", "Credential status is temporarily unavailable.", true)
 	}
-	return jsonDataResponse(http.StatusOK, accountList{Accounts: statuses})
+	return jsonDataResponse(http.StatusOK, statuses)
 }
 
 func (h *Handler) handleRevalidate(ctx context.Context, callbackID string, body []byte) pluginapi.ManagementResponse {
@@ -134,7 +136,7 @@ func (h *Handler) handleRevalidate(ctx context.Context, callbackID string, body 
 	if !owned || !pat.IsOwnedFile(physical.Name) {
 		return jsonErrorResponse(http.StatusNotFound, "credential_not_found", "The PAT credential was not found.", false)
 	}
-	if err != nil || strings.TrimSpace(physical.Name) == "" {
+	if err != nil || credential.Validate() != nil {
 		return jsonErrorResponse(http.StatusUnprocessableEntity, "credential_malformed", "The PAT credential is malformed and cannot be revalidated.", false)
 	}
 	if !pat.IsOwnedFileForPrincipal(physical.Name, credential.AccountID, credential.ChatGPTUserID) {
@@ -158,76 +160,81 @@ func (h *Handler) handleRevalidate(ctx context.Context, callbackID string, body 
 	}
 }
 
-func (h *Handler) listStatuses(ctx context.Context, callbackID string) ([]accountStatus, error) {
+func (h *Handler) listStatuses(ctx context.Context, callbackID string) (accountList, error) {
 	if h == nil || h.host == nil {
-		return nil, errors.New("host unavailable")
+		return accountList{}, errors.New("host unavailable")
 	}
 	files, err := h.host.AuthList(ctx, callbackID)
 	if err != nil {
-		return nil, err
+		return accountList{}, err
 	}
-	statuses := make([]accountStatus, 0)
+	// CPA deletes by name and can resolve it through the runtime ID, displayed
+	// name, or physical basename. An unrelated file can make that name ambiguous.
+	nameCounts := make(map[string]int)
 	for _, file := range files {
-		status, ok := h.statusForFile(ctx, callbackID, file)
-		if ok {
-			statuses = append(statuses, status)
+		if file.RuntimeOnly {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(file.Name))
+		id := strings.ToLower(strings.TrimSpace(file.ID))
+		basename := strings.ToLower(filepath.Base(strings.TrimSpace(file.Path)))
+		nameCounts[name]++
+		if id != name {
+			nameCounts[id]++
+		}
+		if basename != name && basename != id {
+			nameCounts[basename]++
 		}
 	}
-	sort.Slice(statuses, func(i, j int) bool {
-		return strings.ToLower(statuses[i].Name) < strings.ToLower(statuses[j].Name)
+	list := accountList{Accounts: make([]accountStatus, 0)}
+	for _, file := range files {
+		provider := strings.TrimSpace(file.Provider)
+		if provider == "" {
+			provider = strings.TrimSpace(file.Type)
+		}
+		if file.RuntimeOnly || !pat.IsOwnedFile(file.Name) || (provider != "" && !strings.EqualFold(provider, pat.Provider)) {
+			continue
+		}
+		if nameCounts[strings.ToLower(strings.TrimSpace(file.Name))] > 1 {
+			list.Partial = true
+			continue
+		}
+		status, partial := h.statusForFile(ctx, callbackID, file)
+		list.Partial = list.Partial || partial
+		if status.AuthIndex != "" {
+			list.Accounts = append(list.Accounts, status)
+		}
+	}
+	sort.Slice(list.Accounts, func(i, j int) bool {
+		return strings.ToLower(list.Accounts[i].Name) < strings.ToLower(list.Accounts[j].Name)
 	})
-	return statuses, nil
+	return list, nil
 }
 
-func (h *Handler) statusForFile(ctx context.Context, callbackID string, file pluginapi.HostAuthFileEntry) (accountStatus, bool) {
-	provider := strings.TrimSpace(file.Provider)
-	if provider == "" {
-		provider = strings.TrimSpace(file.Type)
-	}
-	if provider != "" && !strings.EqualFold(provider, pat.Provider) {
-		return accountStatus{}, false
-	}
+// A partial result must not be mistaken for an empty or complete inventory.
+func (h *Handler) statusForFile(ctx context.Context, callbackID string, file pluginapi.HostAuthFileEntry) (status accountStatus, partial bool) {
 	authIndex := strings.TrimSpace(file.AuthIndex)
 	if authIndex == "" {
-		return accountStatus{}, false
+		return accountStatus{}, true
 	}
 	physical, err := h.host.AuthGet(ctx, callbackID, authIndex)
 	if err != nil {
-		return accountStatus{}, false
+		return accountStatus{}, true
 	}
-	physicalName := strings.TrimSpace(physical.Name)
-	if physicalName == "" {
-		physicalName = strings.TrimSpace(file.Name)
-	}
-	if !pat.IsOwnedFile(physicalName) {
-		return accountStatus{}, false
+	physicalName := strings.TrimSpace(file.Name)
+	if name := strings.TrimSpace(physical.Name); name != "" && name != physicalName {
+		return accountStatus{}, true
 	}
 	credential, owned, decodeErr := pat.DecodeOwnedCredential(physical.JSON)
 	if !owned {
-		if decodeErr == nil {
-			return accountStatus{}, false
-		}
-		return accountStatus{
-			AuthIndex:   authIndex,
-			Name:        physicalName,
-			Disabled:    true,
-			Unavailable: true,
-			Readiness:   "disabled",
-		}, true
+		return accountStatus{}, decodeErr != nil
 	}
 	if decodeErr != nil || credential.Validate() != nil {
-		return accountStatus{
-			AuthIndex:   authIndex,
-			Name:        physicalName,
-			Disabled:    true,
-			Unavailable: true,
-			Readiness:   "disabled",
-		}, true
+		return accountStatus{AuthIndex: authIndex, Name: physicalName, Disabled: true, Unavailable: true, Readiness: "disabled", ValidationState: "malformed"}, false
 	}
 	if !pat.IsOwnedFileForPrincipal(physicalName, credential.AccountID, credential.ChatGPTUserID) {
-		return accountStatus{}, false
+		return accountStatus{}, true
 	}
-
 	disabled := credential.Disabled || file.Disabled
 	unavailable := file.Unavailable
 	readiness := "pending"
@@ -246,8 +253,10 @@ func (h *Handler) statusForFile(ctx context.Context, callbackID string, file plu
 		case watcherUpdateSettled(file, runtime.Auth, time.Now()):
 			readiness = "ready"
 		}
+	} else {
+		partial = true
 	}
-	return statusFromCredential(credential, authIndex, physicalName, disabled, unavailable, readiness), true
+	return statusFromCredential(credential, authIndex, physicalName, disabled, unavailable, readiness), partial
 }
 
 func watcherUpdateSettled(file, runtime pluginapi.HostAuthFileEntry, now time.Time) bool {
@@ -265,16 +274,27 @@ func statusFromCredential(credential pat.Credential, authIndex, name string, dis
 	if !credential.ValidatedAt.IsZero() {
 		validatedAt = credential.ValidatedAt.UTC().Format(time.RFC3339)
 	}
+	if credential.Disabled {
+		readiness = "disabled"
+	}
+	// Only expose known validation states from disk.
+	state := credential.ValidationState
+	switch state {
+	case pat.ValidationValid, pat.ValidationInvalid, pat.ValidationMismatch:
+	default:
+		state = "unknown"
+	}
 	return accountStatus{
-		AuthIndex:   strings.TrimSpace(authIndex),
-		Name:        strings.TrimSpace(name),
-		Email:       strings.TrimSpace(credential.Email),
-		AccountID:   strings.TrimSpace(credential.AccountID),
-		PlanType:    strings.TrimSpace(credential.PlanType),
-		ValidatedAt: validatedAt,
-		Disabled:    disabled || credential.Disabled,
-		Unavailable: unavailable,
-		Readiness:   readiness,
+		ValidationState: state,
+		AuthIndex:       strings.TrimSpace(authIndex),
+		Name:            strings.TrimSpace(name),
+		Email:           strings.TrimSpace(credential.Email),
+		AccountID:       strings.TrimSpace(credential.AccountID),
+		PlanType:        strings.TrimSpace(credential.PlanType),
+		ValidatedAt:     validatedAt,
+		Disabled:        disabled || credential.Disabled,
+		Unavailable:     unavailable,
+		Readiness:       readiness,
 	}
 }
 
@@ -325,6 +345,12 @@ func patFailureResponse(err error) pluginapi.ManagementResponse {
 		return jsonErrorResponse(http.StatusBadGateway, string(kind), "The Codex Auth API returned invalid account metadata.", false)
 	case pat.ErrorAccountMismatch:
 		return jsonErrorResponse(http.StatusConflict, string(kind), "The PAT belongs to a different user or workspace.", false)
+	case pat.ErrorCredentialConflict:
+		return jsonErrorResponse(http.StatusConflict, string(kind), "Credential conflict. Refresh and check the existing files.", false)
+	case pat.ErrorSyncTimeout:
+		return jsonErrorResponse(http.StatusGatewayTimeout, string(kind), "CPA synchronization timed out. Refresh the credential status before retrying.", false)
+	case pat.ErrorRecoveryFailed:
+		return jsonErrorResponse(http.StatusInternalServerError, string(kind), "Could not confirm credential recovery. Check the file and CPA status before retrying.", false)
 	case pat.ErrorPersistence:
 		return jsonErrorResponse(http.StatusInternalServerError, string(kind), "The PAT credential could not be saved securely.", false)
 	default:

@@ -69,11 +69,14 @@ func TestBrowserAssetsDoNotPersistOrLogSecrets(t *testing.T) {
 		for _, forbidden := range [][]byte{
 			[]byte("localstorage"),
 			[]byte("sessionstorage"),
+			[]byte("indexeddb"),
 			[]byte("console.log"),
 			[]byte("document.cookie"),
 			[]byte("navigator.clipboard"),
 			[]byte("access_token"),
 			[]byte("chatgpt_user_id"),
+			[]byte("innerhtml"),
+			[]byte("payload.error.message"),
 		} {
 			if bytes.Contains(lower, forbidden) {
 				t.Fatalf("resource %q contains forbidden browser API %q", path, forbidden)
@@ -82,27 +85,30 @@ func TestBrowserAssetsDoNotPersistOrLogSecrets(t *testing.T) {
 	}
 }
 
-func TestBrowserAssetsDisplayFullAccountIdentityOnly(t *testing.T) {
+func TestBrowserAssetsUseNativeCredentialRoutes(t *testing.T) {
 	t.Parallel()
 
 	html, _ := resourceResponse(resourceManagePath)
-	if !bytes.Contains(html.Body, []byte(`colspan="5"`)) || bytes.Contains(html.Body, []byte(`<th scope="col">Quota</th>`)) {
-		t.Fatalf("management HTML does not match the identity-only table contract: %s", html.Body)
+	for _, id := range []string{"privacy-toggle", "lock", "revalidate-selected", "revalidate-all", "delete-dialog", "batch-progress"} {
+		if !bytes.Contains(html.Body, []byte(`id="`+id+`"`)) {
+			t.Errorf("management HTML is missing %q", id)
+		}
 	}
 
 	javascript, _ := resourceResponse(resourceJSPath)
 	source := string(javascript.Body)
 	for _, required := range []string{
-		`primary.textContent = account.email`,
-		`idLabel.textContent = "Account / Workspace ID"`,
-		`idValue.textContent = account.account_id`,
-		`fileName.textContent = account.name`,
+		`"/v8/management/credentials"`,
+		`${nativeCredentials}?name=${encodeURIComponent(name)}`,
+		`${nativeCredentials}/status`,
+		`{ name, auth_index, disabled: kind === "disable" }`,
 	} {
 		if !strings.Contains(source, required) {
 			t.Errorf("management JavaScript is missing %q", required)
 		}
 	}
 	for _, forbidden := range []string{
+		"/v0/management/auth-files",
 		"/v0/management/api-call",
 		"backend-api/wham",
 		"$TOKEN$",
@@ -112,7 +118,7 @@ func TestBrowserAssetsDisplayFullAccountIdentityOnly(t *testing.T) {
 		"Check quota",
 	} {
 		if strings.Contains(source, forbidden) {
-			t.Errorf("identity-only management JavaScript contains discarded quota marker %q", forbidden)
+			t.Errorf("management JavaScript contains retired route or quota marker %q", forbidden)
 		}
 	}
 }

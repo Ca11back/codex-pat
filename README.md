@@ -25,7 +25,7 @@ Consequences worth stating up front:
 
 ## Requirements
 
-- CPA v8.1.2 for v0.1.8. For previous releases, see [Version compatibility](#version-compatibility).
+- CPA v8.0.33 or later in the v8 series for v0.2.0. See [Version compatibility](#version-compatibility).
 - A release library matching CPA's operating system **and** architecture.
 
 | Platform | Library shipped in the release zip |
@@ -63,11 +63,11 @@ skip to step 3.
        codex-pat:
          enabled: true
          store:
-           version: "0.1.8"
+           version: "0.2.0"
    ```
 
 4. **Verify registration.** Start CPA and confirm that `codex-pat` appears in
-   `GET /v0/management/plugins` as registered and effectively enabled.
+   `GET /v8/management/plugins` as registered and effectively enabled.
 
 5. **Import a token.** Open the management page, supply the CPA management key,
    and paste the PAT:
@@ -78,21 +78,16 @@ skip to step 3.
 
 ## Managing credentials
 
-The management page lists every credential this plugin owns and supports three
-operations: importing a new PAT, reading current status, and revalidating an
-existing credential against the Codex Auth API.
+Unlock with a CPA management key. Privacy mode hides identifiers by default. Turn it off to search by email, workspace, filename or plan. Lock clears the key, list and queue. The page supports English and Simplified Chinese.
 
-Multiple accounts are supported. Each credential is keyed by the account
-identity derived from its token, so importing a PAT for an account that already
-has one replaces that credential rather than creating a duplicate. Importing a
-token whose identity conflicts with an existing credential in a way the plugin
-cannot reconcile is rejected as `account_mismatch`.
+- Paste one PAT per line, up to 100 distinct tokens per batch. The page skips duplicates, processes one request at a time and pauses on rate limits. Pause and cancel apply to subsequent requests. Retryable tokens stay in page memory until you clear the results or lock.
+- Revalidate all or selected credentials. Enable, disable or confirm deletion of selected entries. Deletion removes the CPA file. Revoke the PAT separately with the issuer if needed.
+- Reimporting the same user and workspace preserves the filename, valid CPA settings and manual disablement. New names use a prefix and identity hash. Older disabled records without an explicit disable reason require manual enablement after successful validation.
+- Validation shows the last identity check. Loaded means CPA synchronized the file. Model availability requires separate verification. Refresh and inspect CPA if loading persists or results are partial.
 
-A credential's reported state reflects CPA's view of the auth file, not the
-token. Import returns `pending` by design, because CPA has not yet registered
-the file and discovered its models. If a credential stays `pending` instead of
-becoming `ready`, look at the host: the plugin's work finished when the file
-was written.
+Avoid simultaneous edits from multiple clients. CPA save callbacks lack conditional writes. The plugin compares the old file before saving and attempts recovery on staging failure. Inspect the file and CPA status before retrying a conflict, sync timeout or unconfirmed recovery.
+
+If CPA exits during staging, you can retry a first import. An interrupted replacement marked `pat_replacing` blocks automatic reimport. Restore the previous credential from a trusted backup before retrying to preserve its settings and disabled state.
 
 ### Validation requires network access
 
@@ -120,6 +115,10 @@ key and can be driven directly.
 | `POST` | `/v0/management/plugins/codex-pat/import` | Import a PAT. Body: `{"pat": "at-..."}` |
 | `GET` | `/v0/management/plugins/codex-pat/status` | List owned credentials and their state |
 | `POST` | `/v0/management/plugins/codex-pat/revalidate` | Revalidate one credential. Body: `{"auth_index": "..."}` |
+
+Import returns `data.action` as `created`, `updated` or `unchanged`. A validation timestamp change alone counts as `unchanged`. Status returns `data.accounts` and `data.partial`. Each item distinguishes `validation_state` from `readiness`.
+
+Allow the native CPA routes `PATCH /v8/management/credentials/status` and `DELETE /v8/management/credentials?name=…` through reverse proxies. Plugin routes and resources retain their `/v0` prefix.
 
 ## Operational and security notes
 
@@ -151,24 +150,9 @@ aside before importing.
 
 ## Version compatibility
 
-| Plugin | CPA versions verified | Host schema | Schema declared |
-|---|---|---:|---:|
-| `v0.1.8` (current) | `v8.1.2` on all six platforms | 10 | 1 |
-| `v0.1.7` | `v7.2.102`, `v7.2.103`, `v7.2.129`, `v7.2.144` | 1–4 | 1 |
-| `v0.1.6` | `v7.2.103`, `v7.2.129` | 2, 3 | 2 |
-| `v0.1.5` | `v7.2.103` | 2 | 2 |
-| `v0.1.4` | `v7.2.102` | 1 | 1 |
+v0.2.0 builds with the CPA v8.1.27 SDK and uses native ABI 1 and RPC schema 1. Linux amd64 upgrade and credential lifecycle tests use synthetic PATs with CPA v8.0.33, v8.1.25 and v8.1.27. All six release targets have separate native checks.
 
-v0.1.8 builds against the CPA v8.1.2 SDK. It declares RPC schema 1 for its
-`auth_provider` and `management_api` capabilities and accepts host schema
-values of 1 or greater. The compatibility table records the official CPA
-releases tested with each plugin version.
-
-The optional schema-2 lifecycle (request completion, active-request
-termination) is neither implemented nor advertised.
-
-A platform's zip is published only after a native runner builds it and a real
-CPA v8.1.2 host loads it, registers it, and completes a host callback.
+v8.0.0 has the HTTP endpoints but can rewrite the disabled flag during staging. v8.0.26 and v8.0.32 timed out on relative auth directories. v8.0.33 includes the [relative path fix](https://github.com/router-for-me/CLIProxyAPI/commit/a7608a8a2573b68ff1ecb9ec1ba98855637f6ba8). One save strategy applies to all supported hosts, with no fallback to older native endpoints.
 
 ## Upgrade, rollback, removal
 
@@ -185,12 +169,7 @@ versioned plugin files at startup.
 3. Install the new versioned artifact and update `store.version`.
 4. Restart, confirm registration, and issue one model request.
 
-From v0.1.6, upgrading to v0.1.7 requires no CPA change. On CPA v7.2.102 you
-can upgrade directly from v0.1.4 to v0.1.7; the schema-1 contract also runs on
-every newer verified host.
-
-**Rollback to v0.1.6** requires CPA v7.2.103 or newer. Reinstall the versioned
-v0.1.6 artifact, restore the version pin, and restart.
+**Rollback.** Reinstall the previous library from backup, restore its version pin and restart. Existing v0.1.8 PAT files can keep their names.
 
 **Removal.** Delete plugin-owned credentials through CPA management *while the
 plugin is still enabled*, then disable it, restart CPA, and delete the library.
@@ -198,26 +177,29 @@ plugin is still enabled*, then disable it, restart CPA, and delete the library.
 ## Development
 
 Requires Go 1.26, CGO, and a native C toolchain. Release artifacts pin the
-exact Go 1.26.10 toolchain recorded in the official CPA v8.1.2 binary.
+exact Go 1.26.10 toolchain recorded in the official CPA v8.1.27 binary.
 
 ```bash
 make check
 ```
 
 Runs formatting, unit tests, release tests, vet, module verification, a native
-shared-library build, and ABI checks. Registration tests cover host schemas 1
-through 4 plus a larger hypothetical value, while still rejecting malformed and
+shared-library build, and ABI checks. Registration tests cover host schemas 1, 6, 10,
+13 plus a larger hypothetical value, while still rejecting malformed and
 zero values.
 
 ```bash
 make integration CPA_SOURCE=../CLIProxyAPI
+# Alternatively, supply the CPA binary and the previous plugin.
+make integration CPA_BIN=/path/to/cli-proxy-api CODEX_PAT_PREVIOUS_PLUGIN=/path/to/codex-pat-v0.1.8.so
 ```
 
-Runs the full lifecycle with a fake PAT against a clean CPA v8.1.2 source
+By default the previous plugin is built from the local `v0.1.8` Git tag.
+Runs the full lifecycle with a fake PAT against a clean CPA v8.1.27 source
 checkout on Linux/amd64. It contacts neither OpenAI nor any real account.
 
 Release maintainers additionally use `make package` for the current native
-target and `make verify-release` once all four native-runner archives are
+target and `make verify-release` once all six native-runner archives are
 collected.
 
 ## Reporting issues

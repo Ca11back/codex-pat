@@ -11,41 +11,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-func TestClientHTTPDoForwardsCallbackContext(t *testing.T) {
-	client := New(func(method string, request []byte) ([]byte, error) {
-		if method != pluginabi.MethodHostHTTPDo {
-			t.Fatalf("method = %q", method)
-		}
-		var payload hostHTTPRequest
-		if err := json.Unmarshal(request, &payload); err != nil {
-			t.Fatal(err)
-		}
-		if payload.HostCallbackID != "callback-1" {
-			t.Fatalf("callback id = %q", payload.HostCallbackID)
-		}
-		if payload.Headers.Get("Authorization") != "Bearer fake" {
-			t.Fatalf("authorization header = %q", payload.Headers.Get("Authorization"))
-		}
-		return successEnvelope(t, pluginapi.HTTPResponse{
-			StatusCode: http.StatusOK,
-			Headers:    http.Header{"Content-Type": {"application/json"}},
-			Body:       []byte(`{"ok":true}`),
-		}), nil
-	})
-
-	response, err := client.HTTPDo(context.Background(), "callback-1", pluginapi.HTTPRequest{
-		Method:  http.MethodGet,
-		URL:     "https://example.invalid/whoami",
-		Headers: http.Header{"Authorization": {"Bearer fake"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != http.StatusOK || string(response.Body) != `{"ok":true}` {
-		t.Fatalf("response = %#v", response)
-	}
-}
-
 func TestClientHTTPDoLimitedStreamsAndCloses(t *testing.T) {
 	readCount := 0
 	closed := false
@@ -55,6 +20,9 @@ func TestClientHTTPDoLimitedStreamsAndCloses(t *testing.T) {
 			var payload hostHTTPRequest
 			if err := json.Unmarshal(request, &payload); err != nil {
 				t.Fatal(err)
+			}
+			if payload.Headers.Get("Authorization") != "Bearer fake" {
+				t.Fatal("missing authorization header")
 			}
 			if payload.HostCallbackID != "callback-stream" {
 				t.Fatalf("callback id = %q", payload.HostCallbackID)
@@ -80,8 +48,9 @@ func TestClientHTTPDoLimitedStreamsAndCloses(t *testing.T) {
 	})
 
 	response, err := client.HTTPDoLimited(context.Background(), "callback-stream", pluginapi.HTTPRequest{
-		Method: http.MethodGet,
-		URL:    "https://example.invalid/whoami",
+		Method:  http.MethodGet,
+		URL:     "https://example.invalid/whoami",
+		Headers: http.Header{"Authorization": {"Bearer fake"}},
 	}, 64)
 	if err != nil {
 		t.Fatal(err)

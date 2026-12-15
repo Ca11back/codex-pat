@@ -3,9 +3,11 @@ package pat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +28,7 @@ func TestServiceImportPersistsSecuredCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if host.lastCallbackID != "callback-1" || result.Credential.AccountID != "account-1" || !result.Credential.ChatGPTAccountIsFedRAMP {
+	if host.lastCallbackID != "callback-1" || result.Action != "created" || result.Credential.AccountID != "account-1" || !result.Credential.ChatGPTAccountIsFedRAMP {
 		t.Fatalf("result = %#v", result)
 	}
 	if want := FileName("account-1", "user-1", "user@example.com", "business"); result.FileName != want {
@@ -92,54 +94,23 @@ func TestServiceImportValidationFailureDoesNotSave(t *testing.T) {
 	}
 }
 
-func TestServiceSaveCredentialWinsOverStaleHostRuntimeRewrite(t *testing.T) {
+func TestServicePreservesForeignWriteAfterStaging(t *testing.T) {
 	now := time.Date(2026, 7, 10, 11, 30, 0, 0, time.UTC)
-	host := &fakeHost{
-		dir: t.TempDir(),
-		overwriteAfterSave: []byte(`{
-            "type":"codex","auth_kind":"pat","access_token":"at-stale",
-            "account_id":"account-1","chatgpt_user_id":"old-user","plan_type":"pro",
-            "chatgpt_account_is_fedramp":false,"validated_at":"2026-07-09T00:00:00Z",
-            "disabled":false
-        }`),
-	}
-	service := NewService(host, "test", WithClock(func() time.Time { return now }))
+	foreign := []byte(`{"type":"codex","auth_kind":"oauth","access_token":"oauth"}`)
+	host := &fakeHost{dir: t.TempDir(), overwriteAfterSave: foreign}
+	service := NewService(host, "test")
 	credential := NewCredential("at-current", Identity{UserID: "new-user", AccountID: "account-1", PlanType: "business"}, now)
-	credential.Disable(ValidationInvalid, now)
-	result, err := service.SaveCredential(context.Background(), "callback", credential)
-	if err != nil {
-		t.Fatal(err)
+	_, err := service.SaveCredential(context.Background(), "callback", credential)
+	if !IsKind(err, ErrorCredentialConflict) {
+		t.Fatalf("error = %v, want credential conflict", err)
 	}
-	raw, err := os.ReadFile(result.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved, err := DecodeCredential(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.AccessToken != "at-current" || !saved.Disabled || saved.ChatGPTUserID != "new-user" {
-		t.Fatalf("saved credential = %#v", saved)
-	}
-	assertSecuredCredentialFile(t, result.Path)
-	var hostPayload map[string]any
-	if err := json.Unmarshal(host.lastSavedRaw, &hostPayload); err != nil {
-		t.Fatal(err)
-	}
-	if got := hostPayload["access_token"]; got != "" {
-		t.Fatalf("disabled host upsert access_token = %#v, want empty", got)
-	}
+	assertCredentialContent(t, filepath.Join(host.dir, host.lastSavedName), foreign)
 }
 
 func TestServiceWaitsOutStaleWatcherPersistence(t *testing.T) {
 	now := time.Date(2026, 7, 10, 11, 35, 0, 0, time.UTC)
 	base := &fakeHost{dir: t.TempDir()}
-	stale := NewCredential("at-stale", Identity{UserID: "old-user", AccountID: "account-1", PlanType: "pro"}, now.Add(-time.Hour))
-	staleRaw, err := json.Marshal(stale)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host := &watcherSyncHost{fakeHost: base, staleRaw: staleRaw}
+	host := &watcherSyncHost{fakeHost: base, injectStage: true}
 	service := NewService(host, "test",
 		WithClock(func() time.Time { return now }),
 		withWatcherSyncTiming(time.Second, time.Millisecond, 0),
@@ -149,8 +120,8 @@ func TestServiceWaitsOutStaleWatcherPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if host.runtimeCalls < 2 {
-		t.Fatalf("runtime checks = %d, want at least 2", host.runtimeCalls)
+	if !host.staleInjected || host.runtimeCalls < 2 || host.listCalls != 2 {
+		t.Fatalf("stale replay = %t, runtime checks = %d, list calls = %d", host.staleInjected, host.runtimeCalls, host.listCalls)
 	}
 	raw, err := os.ReadFile(result.Path)
 	if err != nil {
@@ -188,9 +159,15 @@ func TestRewriteSecuredCredentialRejectsSymlink(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := rewriteSecuredCredential(link, linkName, []byte(`{"type":"codex"}`)); err == nil {
-		t.Fatal("expected symlink rewrite to be rejected")
+	file, err := openCredentialFile(link, linkName)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer file.root.Close()
+	if err := file.replace([]byte(`{}`), []byte(`{"type":"codex"}`)); !IsKind(err, ErrorCredentialConflict) {
+		t.Fatalf("expected symlink rewrite conflict, got %v", err)
+	}
+	assertCredentialContent(t, target, []byte(`{}`))
 }
 
 func TestServiceImportReusesExistingPluginOwnedFilename(t *testing.T) {
@@ -205,7 +182,7 @@ func TestServiceImportReusesExistingPluginOwnedFilename(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fileName := FileName(oldCredential.AccountID, oldCredential.ChatGPTUserID, oldCredential.Email, oldCredential.PlanType)
+	fileName := legacyFileName(oldCredential.AccountID, oldCredential.ChatGPTUserID, "old@example.com-pro")
 	host := &fakeHost{
 		dir: t.TempDir(),
 		responses: []pluginapi.HTTPResponse{{
@@ -265,7 +242,7 @@ func TestServiceImportDoesNotReuseRetiredVersionFilename(t *testing.T) {
 	}
 }
 
-func TestServiceImportRejectsRetiredAccountOnlyFilename(t *testing.T) {
+func TestServiceImportLeavesRetiredAccountOnlyFilenameUntouched(t *testing.T) {
 	now := time.Date(2026, 7, 10, 11, 45, 45, 0, time.UTC)
 	existing := NewCredential("at-old", Identity{
 		UserID:    "user-1",
@@ -287,11 +264,9 @@ func TestServiceImportRejectsRetiredAccountOnlyFilename(t *testing.T) {
 	}
 	host.addAuthFile(retiredName, Provider, existingRaw)
 	service := NewService(host, "test", WithAuthAPIBaseURL("http://auth.invalid"), WithClock(func() time.Time { return now }))
-	if _, err := service.Import(context.Background(), "callback", "at-new"); err == nil {
-		t.Fatal("expected retired account-only filename to fail principal binding")
-	}
-	if host.saves != 0 {
-		t.Fatalf("retired account-only collision performed %d saves", host.saves)
+	result, err := service.Import(context.Background(), "callback", "at-new")
+	if err != nil || result.FileName == retiredName || host.saves != 1 {
+		t.Fatalf("retired account-only record should remain untouched, result = %+v, error = %v", result, err)
 	}
 	if got := host.physical[retiredName].JSON; string(got) != string(existingRaw) {
 		t.Fatalf("retired account-only credential changed: %s", got)
@@ -449,8 +424,8 @@ func TestServiceImportFailsClosedOnMultipleFilesForOnePrincipal(t *testing.T) {
 			Body:       whoamiBody("user-1", "account-1", "business", false),
 		}},
 	}
-	host.addAuthFile(FileName("account-1", "user-1", "old@example.com", "pro"), Provider, raw)
-	host.addAuthFile(FileName("account-1", "user-1", "new@example.com", "business"), Provider, raw)
+	host.addAuthFile(legacyFileName("account-1", "user-1", "old@example.com-pro"), Provider, raw)
+	host.addAuthFile(legacyFileName("account-1", "user-1", "new@example.com-business"), Provider, raw)
 	service := NewService(host, "test", WithAuthAPIBaseURL("http://auth.invalid"), WithClock(func() time.Time { return now }))
 	if _, err := service.Import(context.Background(), "callback", "at-new"); err == nil {
 		t.Fatal("expected duplicate principal files to fail closed")
@@ -518,6 +493,10 @@ type fakeHost struct {
 	physical           map[string]pluginapi.HostAuthGetResponse
 	lastCallbackID     string
 	saves              int
+	listCalls          int
+	getCalls           int
+	saveError          error
+	onValidate         func()
 	overwriteAfterSave []byte
 	lastSavedRaw       []byte
 	lastSavedName      string
@@ -525,7 +504,7 @@ type fakeHost struct {
 
 type watcherSyncHost struct {
 	*fakeHost
-	staleRaw      []byte
+	injectStage   bool
 	runtimeCalls  int
 	staleInjected bool
 }
@@ -544,9 +523,9 @@ func (h *watcherSyncHost) AuthGetRuntime(_ context.Context, _ string, authIndex 
 	if err := json.Unmarshal(raw, &credential); err != nil {
 		return pluginapi.HostAuthGetRuntimeResponse{}, err
 	}
-	disabled := credential["access_token"] == ""
-	if !disabled && !h.staleInjected {
-		if err := os.WriteFile(physical.Path, h.staleRaw, 0o600); err != nil {
+	disabled := credential["disabled"] == true
+	if !disabled && h.injectStage && !h.staleInjected {
+		if err := os.WriteFile(physical.Path, h.lastSavedRaw, 0o600); err != nil {
 			return pluginapi.HostAuthGetRuntimeResponse{}, err
 		}
 		h.staleInjected = true
@@ -566,6 +545,9 @@ func (h *watcherSyncHost) AuthGetRuntime(_ context.Context, _ string, authIndex 
 
 func (h *fakeHost) HTTPDoLimited(_ context.Context, callbackID string, _ pluginapi.HTTPRequest, _ int) (pluginapi.HTTPResponse, error) {
 	h.lastCallbackID = callbackID
+	if h.onValidate != nil {
+		h.onValidate()
+	}
 	if len(h.responses) == 0 {
 		return pluginapi.HTTPResponse{}, nil
 	}
@@ -576,16 +558,22 @@ func (h *fakeHost) HTTPDoLimited(_ context.Context, callbackID string, _ plugina
 
 func (h *fakeHost) AuthList(_ context.Context, callbackID string) ([]pluginapi.HostAuthFileEntry, error) {
 	h.lastCallbackID = callbackID
+	h.listCalls++
 	return append([]pluginapi.HostAuthFileEntry(nil), h.files...), nil
 }
 
 func (h *fakeHost) AuthGet(_ context.Context, callbackID, authIndex string) (pluginapi.HostAuthGetResponse, error) {
 	h.lastCallbackID = callbackID
+	h.getCalls++
 	response, ok := h.physical[authIndex]
 	if !ok {
 		return pluginapi.HostAuthGetResponse{}, os.ErrNotExist
 	}
-	response.JSON = append(json.RawMessage(nil), response.JSON...)
+	data, err := os.ReadFile(response.Path)
+	if err != nil {
+		return pluginapi.HostAuthGetResponse{}, err
+	}
+	response.JSON = data
 	return response, nil
 }
 
@@ -604,6 +592,9 @@ func (h *fakeHost) AuthSave(_ context.Context, callbackID, name string, raw json
 		}
 	}
 	h.addAuthFile(name, Provider, raw)
+	if h.saveError != nil {
+		return pluginapi.HostAuthSaveResponse{}, h.saveError
+	}
 	return pluginapi.HostAuthSaveResponse{Name: name, Path: path}, nil
 }
 
@@ -613,6 +604,11 @@ func (h *fakeHost) addAuthFile(name, provider string, raw []byte) {
 	}
 	authIndex := name
 	path := filepath.Join(h.dir, name)
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			panic(err)
+		}
+	}
 	h.physical[authIndex] = pluginapi.HostAuthGetResponse{
 		AuthIndex: authIndex,
 		Name:      name,
@@ -649,4 +645,19 @@ func whoamiBodyWithEmail(user, account, email, plan string, fedramp bool) []byte
 		"email":                      email,
 	})
 	return raw
+}
+
+func legacyFileName(accountID, userID, suffix string) string {
+	return strings.TrimSuffix(FileName(accountID, userID, "", ""), ".json") + "-" + suffix + ".json"
+}
+
+func assertCredentialContent(t *testing.T, path string, wanted []byte) {
+	t.Helper()
+	actual, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !credentialPayloadEqual(actual, wanted) {
+		t.Fatalf("file content = %s, want %s", actual, wanted)
+	}
 }

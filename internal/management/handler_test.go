@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -77,9 +78,9 @@ func TestImportReturnsOnlyValidatedPendingMetadata(t *testing.T) {
 	credential.Note = "internal-note-secret"
 	fileName := pat.FileName(credential.AccountID, credential.ChatGPTUserID, credential.Email, credential.PlanType)
 	service := &fakeLifecycle{importResult: pat.SaveResult{
-		Credential: credential,
-		FileName:   fileName,
-		Path:       "/tmp/" + fileName,
+		Action: "updated", Credential: credential,
+		FileName: fileName,
+		Path:     "/tmp/" + fileName,
 	}}
 	handler := &Handler{host: &fakeHost{}, service: service}
 	response, err := handler.Handle(context.Background(), plugin.ManagementRequest{
@@ -117,6 +118,9 @@ func TestImportReturnsOnlyValidatedPendingMetadata(t *testing.T) {
 	}
 	if err := json.Unmarshal(response.Body, &envelope); err != nil {
 		t.Fatalf("decode import response: %v", err)
+	}
+	if envelope.Data.Action != "updated" || envelope.Data.ValidationState != pat.ValidationValid {
+		t.Fatalf("missing import outcome: %+v", envelope.Data)
 	}
 	if envelope.Data.Readiness != "pending" {
 		t.Fatalf("import readiness = %q, want pending", envelope.Data.Readiness)
@@ -654,10 +658,7 @@ type fakeHost struct {
 	runtime        map[string]pluginapi.HostAuthGetRuntimeResponse
 	runtimeErr     map[string]error
 	lastCallbackID string
-}
-
-func (f *fakeHost) HTTPDo(context.Context, string, pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
-	return pluginapi.HTTPResponse{}, errors.New("unexpected HTTPDo")
+	getIndexes     []string
 }
 
 func (f *fakeHost) HTTPDoLimited(context.Context, string, pluginapi.HTTPRequest, int) (pluginapi.HTTPResponse, error) {
@@ -671,6 +672,7 @@ func (f *fakeHost) AuthList(_ context.Context, callbackID string) ([]pluginapi.H
 
 func (f *fakeHost) AuthGet(_ context.Context, callbackID, authIndex string) (pluginapi.HostAuthGetResponse, error) {
 	f.lastCallbackID = callbackID
+	f.getIndexes = append(f.getIndexes, authIndex)
 	if err := f.physicalErr[authIndex]; err != nil {
 		return pluginapi.HostAuthGetResponse{}, err
 	}
@@ -697,6 +699,70 @@ func (f *fakeHost) AuthSave(context.Context, string, string, json.RawMessage) (p
 	return pluginapi.HostAuthSaveResponse{}, errors.New("unexpected AuthSave")
 }
 
-func (f *fakeHost) Log(context.Context, string, string, map[string]any) error {
-	return nil
+func TestStatusMarksIncompleteInventoryWithoutReadingUnrelatedFiles(t *testing.T) {
+	t.Parallel()
+	c := testCredential()
+	name := pat.FileName(c.AccountID, c.ChatGPTUserID, c.Email, c.PlanType)
+	host := &fakeHost{
+		files: []pluginapi.HostAuthFileEntry{
+			{Name: "oauth.json", Provider: "codex", AuthIndex: "oauth"},
+			{Name: name, RuntimeOnly: true, AuthIndex: "memory"},
+			{Name: name, Provider: "codex", AuthIndex: "pat"},
+		},
+	}
+	handler := &Handler{host: host}
+	list, err := handler.listStatuses(context.Background(), "id")
+	if err != nil || !list.Partial || len(list.Accounts) != 0 || strings.Join(host.getIndexes, ",") != "pat" {
+		t.Fatalf("unreadable file: %+v, %v, fetched %v", list, err, host.getIndexes)
+	}
+	host.physical = map[string]pluginapi.HostAuthGetResponse{"pat": {Name: name, JSON: mustJSON(t, c)}}
+	list, err = handler.listStatuses(context.Background(), "id")
+	if err != nil || !list.Partial || len(list.Accounts) != 1 || list.Accounts[0].ValidationState != "valid" || list.Accounts[0].Readiness != "pending" {
+		t.Fatalf("missing runtime: %+v, %v", list, err)
+	}
+	c.Disabled = true
+	c.ValidationState = "untrusted-state"
+	host.physical["pat"] = pluginapi.HostAuthGetResponse{Name: name, JSON: mustJSON(t, c)}
+	list, err = handler.listStatuses(context.Background(), "id")
+	if err != nil || list.Partial || len(list.Accounts) != 1 || list.Accounts[0].ValidationState != "unknown" || list.Accounts[0].Readiness != "disabled" {
+		t.Fatalf("disabled credential with unrecognized validation: %+v, %v", list, err)
+	}
+}
+
+func TestStatusExcludesAmbiguousNativeDeleteTargets(t *testing.T) {
+	t.Parallel()
+
+	credential := testCredential()
+	credential.Disabled = true
+	name := pat.FileName(credential.AccountID, credential.ChatGPTUserID, "", "")
+	raw := mustJSON(t, credential)
+	for _, conflict := range []pluginapi.HostAuthFileEntry{
+		{Name: strings.ToUpper(name), Provider: "gemini", AuthIndex: "foreign"},
+		{Name: "oauth.json", ID: name, Provider: "gemini", AuthIndex: "foreign"},
+		{Name: "oauth.json", Path: filepath.Join("nested", name), Provider: "gemini", AuthIndex: "foreign"},
+	} {
+		host := &fakeHost{
+			files: []pluginapi.HostAuthFileEntry{
+				{Name: name, ID: name, Path: filepath.Join("auth", name), Provider: "codex", AuthIndex: "pat"},
+				conflict,
+			},
+			physical: map[string]pluginapi.HostAuthGetResponse{"pat": {Name: name, JSON: raw}},
+		}
+		handler := &Handler{host: host}
+		list, err := handler.listStatuses(context.Background(), "id")
+		if err != nil || !list.Partial || len(list.Accounts) != 0 || len(host.getIndexes) != 0 {
+			t.Fatalf("ambiguous delete target %+v: list=%+v err=%v fetched=%v", conflict, list, err, host.getIndexes)
+		}
+	}
+}
+
+func TestPersistenceErrorsAreDistinctAndRedacted(t *testing.T) {
+	t.Parallel()
+	for kind, status := range map[pat.ErrorKind]int{pat.ErrorCredentialConflict: 409, pat.ErrorSyncTimeout: 504, pat.ErrorRecoveryFailed: 500} {
+		response := patFailureResponse(&pat.Error{Kind: kind, Message: "private contents"})
+		var envelope errorEnvelope
+		if json.Unmarshal(response.Body, &envelope) != nil || response.StatusCode != status || envelope.Error.Code != string(kind) || envelope.Error.Retryable || strings.Contains(string(response.Body), "private contents") {
+			t.Errorf("unexpected %s response %d: %s", kind, response.StatusCode, response.Body)
+		}
+	}
 }

@@ -19,7 +19,7 @@
 
 ## 环境要求
 
-- v0.1.8 对应 CPA v8.1.2，旧版对应关系见[版本兼容性](#版本兼容性)。
+- v0.2.0 支持 CPA v8.0.33 起的 v8 系列。详细验证范围见[版本兼容性](#版本兼容性)。
 - 与 CPA 的操作系统**和**架构均一致的发布库。
 
 | 平台 | 发布 zip 中的动态库 |
@@ -54,10 +54,10 @@ manylinux2014 为基线，发布校验要求 GLIBC 符号版本不高于 2.17。
        codex-pat:
          enabled: true
          store:
-           version: "0.1.8"
+           version: "0.2.0"
    ```
 
-4. **确认注册。** 启动 CPA，在 `GET /v0/management/plugins` 中确认 `codex-pat`
+4. **确认注册。** 启动 CPA，在 `GET /v8/management/plugins` 中确认 `codex-pat`
    已注册且实际启用。
 
 5. **导入 token。** 打开管理页面，填入 CPA 管理密钥并粘贴 PAT：
@@ -68,16 +68,16 @@ manylinux2014 为基线，发布校验要求 GLIBC 符号版本不高于 2.17。
 
 ## 凭据管理
 
-管理页面列出本插件持有的全部凭据，并支持三种操作：导入新 PAT、读取当前状态、
-以及对已有凭据重新向 Codex Auth API 校验。
+输入管理密钥解锁。页面默认隐藏账号身份，退出隐私模式后可按邮箱、工作区、文件名或套餐搜索。锁定会清除列表、密钥和当前队列。页面支持简体中文和英文。
 
-插件支持多账号。每份凭据以其 token 推导出的账号身份为键，因此为已有凭据的账号
-再次导入 PAT 会替换该凭据，而不会产生重复项。若导入的 token 身份与既有凭据
-冲突且插件无法调和，该请求会以 `account_mismatch` 拒绝。
+- 每行粘贴一个 PAT，每批最多 100 个不同的 PAT。页面去重并逐个处理，遇到限流会暂停。暂停和取消只影响后续操作。需要重试的 PAT 暂留在本页内存中，操作结束后请清除结果或锁定页面。
+- 可校验全部或选中项，也可选中凭据后启用、停用或确认删除。删除会移除 CPA 本地文件，无法吊销上游 PAT。
+- 相同用户和工作区再次导入时，保留原文件名、合法的 CPA 配置及手动停用状态。新文件名只包含前缀和身份哈希。旧版已禁用的凭据若缺少停用原因，验证成功后仍需手动启用。
+- “验证状态”展示上一次身份校验结果。“已加载”表示 CPA 已同步文件，模型可用性仍需单独确认。长时间等待同步或出现部分结果时，请刷新并检查 CPA。
 
-凭据展示的状态反映的是 CPA 对该 auth 文件的视角，而非 token 本身。导入后返回
-`pending` 是设计如此——此时 CPA 尚未完成凭据与模型注册。若凭据长期停在
-`pending` 而不转为 `ready`，应检查 host：文件写入完成时插件的职责就已结束。
+避免同时在其他客户端编辑同一份凭据。CPA 保存回调不支持条件写入。插件会在写入前核对已有文件，并在暂存失败时尝试恢复。若发生冲突、同步超时或无法确认恢复，先检查文件和 CPA 状态再决定是否重试。
+
+若 CPA 在暂存期间退出，首次导入可以重试。覆盖已有凭据时中断会留下带 `pat_replacing` 标记的暂存文件，插件将拒绝直接覆盖。请先从可信备份恢复原凭据，保留原有设置和停用状态后再重试。
 
 ### 校验需要联网
 
@@ -100,6 +100,10 @@ manylinux2014 为基线，发布校验要求 GLIBC 符号版本不高于 2.17。
 | `POST` | `/v0/management/plugins/codex-pat/import` | 导入 PAT，请求体 `{"pat": "at-..."}` |
 | `GET` | `/v0/management/plugins/codex-pat/status` | 列出插件持有的凭据及其状态 |
 | `POST` | `/v0/management/plugins/codex-pat/revalidate` | 重新校验单份凭据，请求体 `{"auth_index": "..."}` |
+
+导入返回 `data.action`（`created`、`updated`、`unchanged`）。仅更新校验时间属于 `unchanged`。状态列表返回 `data.accounts` 和 `data.partial`，每项分别提供 `validation_state` 和 `readiness`。
+
+反向代理还需放行 CPA 内置的 `PATCH /v8/management/credentials/status` 和 `DELETE /v8/management/credentials?name=…`。插件自定义接口与资源路径仍保留 `/v0`。
 
 ## 运维与安全
 
@@ -126,22 +130,9 @@ v7.2.103 上验证）。不要手动创建 `codex-pat-` 前缀的文件；已存
 
 ## 版本兼容性
 
-| 插件版本 | 已验证的 CPA 版本 | Host schema | 声明的 schema |
-|---|---|---:|---:|
-| `v0.1.8`（当前） | `v8.1.2`，覆盖六个平台 | 10 | 1 |
-| `v0.1.7` | `v7.2.102`、`v7.2.103`、`v7.2.129`、`v7.2.144` | 1–4 | 1 |
-| `v0.1.6` | `v7.2.103`、`v7.2.129` | 2、3 | 2 |
-| `v0.1.5` | `v7.2.103` | 2 | 2 |
-| `v0.1.4` | `v7.2.102` | 1 | 1 |
+v0.2.0 基于 CPA v8.1.27 SDK 构建，使用原生 ABI 1 和 RPC schema 1。Linux amd64 使用假凭据验证了 CPA v8.0.33、v8.1.25 和 v8.1.27 的升级及凭据生命周期。六个平台各自运行原生发布检查。
 
-v0.1.8 基于 CPA v8.1.2 SDK 构建。插件的 `auth_provider` 和
-`management_api` 声明 RPC schema 1，并接受 host schema 1 及以上。上表记录了
-各插件版本实际测试过的官方 CPA 版本。
-
-schema 2 中可选的生命周期（请求完成回调、活动请求终止）既未实现也未声明。
-
-只有在对应原生 runner 完成构建，且官方 CPA v8.1.2 成功加载、注册并
-完成一次宿主回调之后，才会发布该平台的 zip。
+v8.0.0 已有相关 HTTP 接口，但保存时可能改写暂存文件的禁用标记。v8.0.26 和 v8.0.32 在相对 auth 目录下出现同步超时。v8.0.33 包含[上游相对路径修复](https://github.com/router-for-me/CLIProxyAPI/commit/a7608a8a2573b68ff1ecb9ec1ba98855637f6ba8)。插件不提供旧接口回退或按版本切换的保存策略。
 
 ## 升级、回滚与移除
 
@@ -156,18 +147,14 @@ CPA 启动时可能删除未被选中的版本化插件文件。
 3. 安装新的版本化产物，更新 `store.version`。
 4. 重启，确认注册状态，并发起一次模型请求。
 
-从 v0.1.6 升级到 v0.1.7 不需要更换 CPA。在 CPA v7.2.102 上可以从 v0.1.4 直接
-升级到 v0.1.7；schema-1 契约在所有已验证的更新 host 上同样可用。
-
-**回滚到 v0.1.6** 需要 CPA v7.2.103 或更高版本：重新安装版本化的 v0.1.6 产物，
-恢复版本固定值，重启。
+**回滚** 重新安装备份的旧版动态库，恢复原版本固定值并重启。v0.1.8 的已有 PAT 文件无需改名。
 
 **移除。** 先在插件仍启用的状态下通过 CPA 管理接口删除插件持有的凭据，再禁用
 插件、重启 CPA、删除动态库。
 
 ## 开发
 
-需要 Go 1.26、CGO 和本机 C 工具链。发布产物固定使用官方 CPA v8.1.2 二进制
+需要 Go 1.26、CGO 和本机 C 工具链。发布产物固定使用官方 CPA v8.1.27 二进制
 记录的精确 Go 1.26.10 工具链。
 
 ```bash
@@ -175,17 +162,19 @@ make check
 ```
 
 执行格式化、单元测试、release 测试、vet、模块校验、本机动态库构建和 ABI 检查。
-注册测试覆盖 host schema 1 至 4 以及一个更大的假设值，同时保留对格式错误和
+注册测试覆盖 host schema 1、6、10、13 以及一个更大的假设值，同时保留对格式错误和
 零值的拒绝行为。
 
 ```bash
 make integration CPA_SOURCE=../CLIProxyAPI
+# Alternatively, supply the CPA binary and the previous plugin.
+make integration CPA_BIN=/path/to/cli-proxy-api CODEX_PAT_PREVIOUS_PLUGIN=/path/to/codex-pat-v0.1.8.so
 ```
 
-在 Linux/amd64 上，针对干净的 CPA v8.1.2 源码检出，用伪 PAT 运行完整生命
+默认从本地 Git 标签 `v0.1.8` 构建旧插件。在 Linux/amd64 上，针对干净的 CPA v8.1.27 源码检出，用伪 PAT 运行完整生命
 周期。既不访问 OpenAI，也不使用任何真实账号。
 
-发布维护者另外使用 `make package` 打包当前本机目标，并在收齐四个原生 runner
+发布维护者另外使用 `make package` 打包当前本机目标，并在收齐六个原生 runner
 的产物后运行 `make verify-release`。
 
 ## 问题反馈

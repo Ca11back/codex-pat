@@ -3,7 +3,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-version="${VERSION:-0.1.8}"
+version="${VERSION:-0.2.0}"
 goarch="${GOARCH:-$(go env GOARCH)}"
 output="${OUTPUT:-dist/codex-pat-v${version}.so}"
 

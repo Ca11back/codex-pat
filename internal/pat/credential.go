@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -26,9 +25,7 @@ const (
 	ValidationMismatch = "account_mismatch"
 
 	identityHashHexLength      = 24
-	maxEmailFileSegmentBytes   = 96
-	maxPlanFileSegmentBytes    = 48
-	maxReadableFileSuffixBytes = maxEmailFileSegmentBytes + 1 + maxPlanFileSegmentBytes
+	maxReadableFileSuffixBytes = 145
 	principalHashDomain        = "codex-pat-principal-v2\x00"
 )
 
@@ -57,6 +54,7 @@ type Credential struct {
 	ValidatedAt             time.Time         `json:"validated_at"`
 	ValidationState         string            `json:"validation_state,omitempty"`
 	Disabled                bool              `json:"disabled"`
+	DisabledByValidation    bool              `json:"disabled_by_validation,omitempty"`
 	Headers                 map[string]string `json:"headers,omitempty"`
 	BaseURL                 string            `json:"base_url,omitempty"`
 	ProxyURL                string            `json:"proxy_url,omitempty"`
@@ -199,13 +197,15 @@ func (c *Credential) ApplyIdentity(identity Identity, now time.Time) {
 	if c == nil {
 		return
 	}
-	c.ChatGPTUserID = strings.TrimSpace(identity.UserID)
 	c.Email = strings.TrimSpace(identity.Email)
 	c.PlanType = strings.TrimSpace(identity.PlanType)
 	c.ChatGPTAccountIsFedRAMP = identity.FedRAMP
 	c.ValidatedAt = now.UTC()
 	c.ValidationState = ValidationValid
-	c.Disabled = false
+	if c.DisabledByValidation {
+		c.Disabled = false
+	}
+	c.DisabledByValidation = false
 	c.syncFedRAMPHeader()
 }
 
@@ -213,36 +213,21 @@ func (c *Credential) Disable(state string, now time.Time) {
 	if c == nil {
 		return
 	}
+	c.DisabledByValidation = !c.Disabled || c.DisabledByValidation
 	c.Disabled = true
 	c.ValidationState = strings.TrimSpace(state)
 	c.ValidatedAt = now.UTC()
 }
 
 func (c *Credential) syncFedRAMPHeader() {
+	c.Headers = nil
 	if c.ChatGPTAccountIsFedRAMP {
-		if c.Headers == nil {
-			c.Headers = make(map[string]string)
-		}
-		c.Headers["X-OpenAI-Fedramp"] = "true"
-		return
-	}
-	if c.Headers != nil {
-		delete(c.Headers, "X-OpenAI-Fedramp")
-		if len(c.Headers) == 0 {
-			c.Headers = nil
-		}
+		c.Headers = map[string]string{"X-OpenAI-Fedramp": "true"}
 	}
 }
 
-func FileName(accountID, userID, email, planType string) string {
-	name := FilePrefix + principalHash(accountID, userID)
-	if emailSegment := sanitizeFileSegment(email, "@._+", maxEmailFileSegmentBytes); emailSegment != "" {
-		name += "-" + emailSegment
-	}
-	if planSegment := sanitizeFileSegment(planType, "", maxPlanFileSegmentBytes); planSegment != "" {
-		name += "-" + planSegment
-	}
-	return name + ".json"
+func FileName(accountID, userID, _, _ string) string {
+	return FilePrefix + principalHash(accountID, userID) + ".json"
 }
 
 func principalHash(accountID, userID string) string {
@@ -310,36 +295,6 @@ func parseOwnedFile(name string) (ownedFileDescriptor, bool) {
 		}
 	}
 	return ownedFileDescriptor{hash: stem[:identityHashHexLength]}, true
-}
-
-func sanitizeFileSegment(value, extraAllowed string, limit int) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == "" || limit <= 0 {
-		return ""
-	}
-	var builder strings.Builder
-	builder.Grow(min(len(value), limit))
-	pendingSeparator := false
-	for i := 0; i < len(value); i++ {
-		character := value[i]
-		allowed := isASCIIAlphaNumeric(character) || strings.ContainsRune(extraAllowed, rune(character))
-		if !allowed {
-			pendingSeparator = builder.Len() > 0
-			continue
-		}
-		if pendingSeparator {
-			if builder.Len()+2 > limit {
-				break
-			}
-			builder.WriteByte('-')
-			pendingSeparator = false
-		}
-		if builder.Len()+1 > limit {
-			break
-		}
-		builder.WriteByte(character)
-	}
-	return strings.Trim(builder.String(), "-@._+")
 }
 
 func isASCIIAlphaNumeric(character byte) bool {
@@ -488,7 +443,7 @@ func credentialFieldNames() []string {
 	return []string{
 		"type", "auth_kind", "access_token", "account_id", "chatgpt_user_id",
 		"email", "plan_type", "chatgpt_account_is_fedramp", "validated_at",
-		"validation_state", "disabled", "headers", "base_url", "proxy_url",
+		"validation_state", "disabled", "disabled_by_validation", "headers", "base_url", "proxy_url",
 		"prefix", "priority", "note", "websockets",
 	}
 }
@@ -513,28 +468,4 @@ func cloneStringMap(src map[string]string) map[string]string {
 		dst[key] = value
 	}
 	return dst
-}
-
-func rewriteSecuredCredential(path, expectedName string, raw []byte) error {
-	path = strings.TrimSpace(path)
-	if path == "" || filepath.Base(path) != expectedName {
-		return fmt.Errorf("host returned an unexpected auth file path")
-	}
-	if len(bytes.TrimSpace(raw)) == 0 || !json.Valid(raw) {
-		return fmt.Errorf("credential payload is invalid")
-	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return fmt.Errorf("inspect saved auth file: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("saved auth file must not be a symbolic link")
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("saved auth file must be regular")
-	}
-	if err := replaceFile0600(path, raw); err != nil {
-		return fmt.Errorf("rewrite saved auth file securely: %w", err)
-	}
-	return nil
 }
