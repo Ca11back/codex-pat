@@ -357,3 +357,29 @@ Changed codex-pat to declare plugin schema 1 and accept host schema 1+ without a
 ### Status
 
 [OK] **Completed**
+
+
+## Session 12: Codex PAT v0.2.0 lifecycle and bulk management
+<!-- trellis-session: v=2 fp=5c29aaf17a6a28d6 -->
+
+**Date**: 2026-12-15
+**Task**: Codex PAT v0.2.0 lifecycle and bulk management
+**Branch**: `codex/pat-v0.2.0`
+
+### Summary
+
+Migrated native management calls to CPA v8, preserved settings and manual disablement during rotation, and added a bilingual bulk management page with privacy and lock controls.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7db5a8a` | feat: protect PAT rotation and add bulk management on CPA v8 for codex-pat v0.2.0 |
+
+### Testing
+
+- [OK] Passed make check, race tests, Chromium mobile and desktop checks, Linux amd64 CPA 8.0.33, 8.1.25 and 8.1.27 lifecycle checks in both directory modes and a local rollback rehearsal.
+
+### Status
+
+[OK] **Completed**

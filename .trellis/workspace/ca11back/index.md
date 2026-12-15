@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 11
-- **Last Active**: 2026-08-28
+- **Total Sessions**: 12
+- **Last Active**: 2026-12-15
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~359 | Active |
+| `journal-1.md` | ~385 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 12 | 2026-12-15 | Codex PAT v0.2.0 lifecycle and bulk management | `7db5a8a` | `codex/pat-v0.2.0` |
 | 11 | 2026-08-28 | CPA schema-1 compatibility release | `475880c` | `master` |
 | 10 | 2026-08-12 | Release codex-pat v0.1.6 schema-v3 host compatibility | `5bd838d` | `master` |
 | 9 | 2026-07-28 | Release codex-pat v0.1.5 for CPA schema v2 | `72aeffb` | `master` |
